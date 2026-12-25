@@ -33,7 +33,7 @@
           </n-icon>
         </th>
         <td v-if="isColumnVisible('recordParams')">录制参数</td>
-        <th v-if="isColumnVisible('lastRecordTime')">最近录制时间</th>
+        <th v-if="isColumnVisible('lastRecordTime')">上次录制</th>
         <th
           v-if="isColumnVisible('monitorStatus')"
           @click="handleSort('monitorStatus')"
@@ -59,7 +59,16 @@
         <td v-if="isColumnVisible('channelId')">
           <a class="link" target="_blank" :href="item.channelURL">{{ item.channelId }}</a>
         </td>
-        <td v-if="isColumnVisible('owner')">{{ item.owner || item.remarks }}</td>
+        <td v-if="isColumnVisible('owner')">
+          <div style="display: flex; align-items: center">
+            <img
+              :src="item.avatar"
+              referrerpolicy="no-referrer"
+              style="width: 25px; height: 25px; border-radius: 50%; margin-right: 4px"
+            />
+            <span>{{ item.owner || item.remarks }}</span>
+          </div>
+        </td>
         <td v-if="isColumnVisible('remark')">{{ item.remarks }}</td>
         <td v-if="isColumnVisible('roomTitle')">{{ item.roomTitle }}</td>
         <td
@@ -76,14 +85,21 @@
             recording: item.state === 'recording',
             error: item.state === 'check-error',
             'title-blocked': item.state === 'title-blocked',
+            'charge-skipped': item.state === 'charge-skipped',
           }"
         >
-          {{ stateMap[item.state] }}
+          {{
+            item.state === "charge-skipped"
+              ? ["paid", "guard"].includes(item.liveInfo?.liveType ?? "")
+                ? "付费直播 / 无法录制"
+                : "无法录制"
+              : stateMap[item.state]
+          }}
         </td>
         <td v-if="isColumnVisible('recordParams')" :title="item?.recordHandle?.url">
           {{
             item.state === "recording"
-              ? `${item.usedSource}/${item.usedStream}/${item?.recordHandle?.recorderType}`
+              ? `${item.area}/${item.usedSource}/${item.usedStream}/${item?.recordHandle?.recorderType}`
               : ""
           }}
         </td>
@@ -94,13 +110,26 @@
           {{
             item.disableAutoCheck
               ? "手动"
-              : `自动${item.tempStopIntervalCheck && !item.disableAutoCheck ? "(跳过本场直播)" : ""}`
+              : `自动${item.tempStopIntervalCheck && !item.disableAutoCheck ? "(跳过本场)" : ""}`
           }}
         </td>
         <td v-if="isColumnVisible('actions')">
+          <span
+            style="cursor: pointer; color: var(--color-error); margin-right: 4px"
+            v-if="item.state === 'recording'"
+            @click="emit('stopRecord', item.id)"
+            >停止</span
+          >
+          <span
+            style="cursor: pointer; color: var(--color-primary); margin-right: 4px"
+            @click="emit('startRecord', item.id)"
+            v-else
+            >开始</span
+          >
+
           <n-popover placement="right-start" trigger="hover">
             <template #trigger>
-              <span style="cursor: pointer; color: skyblue">编辑</span>
+              <span style="cursor: pointer; color: skyblue">操作</span>
             </template>
             <slot name="action" :item="item"></slot>
           </n-popover>
@@ -146,6 +175,8 @@ const isColumnVisible = (columnKey: string) => {
 
 const emit = defineEmits<{
   (e: "sort", field: string): void;
+  (e: "startRecord", channelId: string): void;
+  (e: "stopRecord", channelId: string): void;
 }>();
 
 const handleSort = (field: string) => {
@@ -158,6 +189,7 @@ const stateMap = {
   "check-error": "检查错误",
   "stopping-record": "停止中",
   "title-blocked": "标题屏蔽",
+  "charge-skipped": "无法录制",
 };
 </script>
 
@@ -187,6 +219,12 @@ const stateMap = {
   }
   &.asc {
     transform: rotate(180deg);
+  }
+}
+
+tr:hover {
+  > td {
+    background-color: var(--n-th-color);
   }
 }
 </style>

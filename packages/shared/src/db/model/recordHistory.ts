@@ -11,14 +11,24 @@ const BaseLiveHistory = z.object({
   title: z.string(),
   record_end_time: z.number().optional(),
   video_file: z.string().optional(),
+  // 视频文件名，不含后缀
+  video_filename: z.string().optional(),
   // 视频持续时长，支持为空，浮点数
   video_duration: z.number().optional(),
   // 弹幕数量
   danma_num: z.number().optional(),
   // 互动人数
   interact_num: z.number().optional(),
+  // 弹幕统计 JSON，
+  // {danmaTimeline: {
+  //   interval: 5,
+  //   data: [2, 1],
+  // }}
+  danma_stats_json: z.string().optional(),
   // 直播id
   live_id: z.string().optional(),
+  // 文件快速哈希值
+  quick_hash: z.string().optional(),
 });
 
 const LiveHistory = BaseLiveHistory.extend({
@@ -47,13 +57,16 @@ export default class RecordHistoryModel extends BaseModel<LiveHistory> {
         streamer_id INTEGER NOT NULL,                        -- 主播id
         live_id TEXT,                                       -- 直播id
         live_start_time INTEGER NOT NULL,                    -- 直播开始时间，秒时间戳
-        record_start_time INTEGER NOT NULL,                  -- 视频录制开始时间，秒时间戳
-        record_end_time INTEGER,                             -- 视频录制结束时间，秒时间戳
+        record_start_time INTEGER NOT NULL,                  -- 视频录制开始时间，毫秒时间戳
+        record_end_time INTEGER,                             -- 视频录制结束时间，毫秒时间戳
         title TEXT,                                          -- 直播标题
         video_file TEXT,                                     -- 视频文件路径
+        video_filename TEXT,                                 -- 视频文件名，不含后缀
         video_duration REAL,                                 -- 视频持续时长，浮点数，秒
         danma_num INTEGER,                                   -- 弹幕数量
-        interact_num INTEGER,                                 -- 互动人数
+        interact_num INTEGER,                                -- 互动人数
+        danma_stats_json TEXT,                               -- 弹幕统计JSON
+        quick_hash TEXT,                                     -- 文件快速哈希值
         FOREIGN KEY (streamer_id) REFERENCES streamer(id)    -- 外键约束
       ) STRICT;
     `;
@@ -97,6 +110,14 @@ export default class RecordHistoryModel extends BaseModel<LiveHistory> {
           name: "idx_record_history_live_video",
           sql: `CREATE INDEX IF NOT EXISTS idx_record_history_live_video ON record_history(live_id, video_file)`,
         },
+        {
+          name: "idx_record_history_record_start_time",
+          sql: `CREATE INDEX IF NOT EXISTS idx_record_history_record_start_time ON record_history(record_start_time)`,
+        },
+        {
+          name: "idx_record_history_filename_duration",
+          sql: `CREATE INDEX IF NOT EXISTS idx_record_history_filename_duration ON record_history(video_filename, video_duration)`,
+        },
       ];
 
       for (const index of indexes) {
@@ -121,7 +142,13 @@ export default class RecordHistoryModel extends BaseModel<LiveHistory> {
       // @ts-ignore
       const hasInteractNumColumn = columns.some((col) => col.name === "interact_num");
       // @ts-ignore
+      const hasDanmaStatsJsonColumn = columns.some((col) => col.name === "danma_stats_json");
+      // @ts-ignore
       const hasLiveIdColumn = columns.some((col) => col.name === "live_id");
+      // @ts-ignore
+      const hasQuickHashColumn = columns.some((col) => col.name === "quick_hash");
+      // @ts-ignore
+      const hasVideoFilenameColumn = columns.some((col) => col.name === "video_filename");
 
       if (!hasVideoDurationColumn) {
         // 添加video_duration列
@@ -141,10 +168,28 @@ export default class RecordHistoryModel extends BaseModel<LiveHistory> {
         logger.info(`已为${this.tableName}表添加interactNum列`);
       }
 
+      if (!hasDanmaStatsJsonColumn) {
+        // 添加danma_stats_json列
+        this.db.prepare(`ALTER TABLE ${this.tableName} ADD COLUMN danma_stats_json TEXT`).run();
+        logger.info(`已为${this.tableName}表添加danma_stats_json列`);
+      }
+
       if (!hasLiveIdColumn) {
         // 添加live_id列
         this.db.prepare(`ALTER TABLE ${this.tableName} ADD COLUMN live_id TEXT`).run();
         logger.info(`已为${this.tableName}表添加live_id列`);
+      }
+
+      if (!hasQuickHashColumn) {
+        // 添加quick_hash列
+        this.db.prepare(`ALTER TABLE ${this.tableName} ADD COLUMN quick_hash TEXT`).run();
+        logger.info(`已为${this.tableName}表添加quick_hash列`);
+      }
+
+      if (!hasVideoFilenameColumn) {
+        // 添加video_filename列
+        this.db.prepare(`ALTER TABLE ${this.tableName} ADD COLUMN video_filename TEXT`).run();
+        logger.info(`已为${this.tableName}表添加video_filename列`);
       }
 
       return true;
@@ -202,6 +247,17 @@ export default class RecordHistoryModel extends BaseModel<LiveHistory> {
     return resultMap;
   }
 
+  getRecordStartTimes(streamerId: number, startTime: number, endTime: number): number[] {
+    const rows = this.db
+      .prepare(
+        `SELECT record_start_time FROM ${this.tableName}
+         WHERE streamer_id = ? AND record_start_time >= ? AND record_start_time < ?
+         ORDER BY record_start_time`,
+      )
+      .all(streamerId, startTime, endTime) as Array<{ record_start_time: number }>;
+    return rows.map((row) => row.record_start_time);
+  }
+
   /**
    * 分页查询记录历史,支持时间范围过滤和排序
    * @param options 查询参数
@@ -239,6 +295,10 @@ export default class RecordHistoryModel extends BaseModel<LiveHistory> {
       whereConditions.push("video_file = ?");
       params.push(where.video_file);
     }
+    if (where.live_id) {
+      whereConditions.push("live_id = ?");
+      params.push(where.live_id);
+    }
 
     // 处理时间范围过滤
     if (startTime) {
@@ -270,5 +330,54 @@ export default class RecordHistoryModel extends BaseModel<LiveHistory> {
     const data = dataStmt.all(...params, pageSize, offset) as LiveHistory[];
 
     return { data, total };
+  }
+
+  /**
+   * 查询总视频时长
+   * @param options 查询参数
+   * @returns 总时长（秒）
+   */
+  getTotalDuration(options?: {
+    streamerId?: number;
+    startTime?: number;
+    endTime?: number;
+  }): number {
+    const { streamerId, startTime, endTime } = options || {};
+
+    // 构建WHERE条件
+    const whereConditions: string[] = [];
+    const params: any[] = [];
+
+    // 过滤掉 video_duration 为 null 或 0 的记录
+    whereConditions.push("video_duration IS NOT NULL");
+    whereConditions.push("video_duration > 0");
+
+    if (streamerId) {
+      whereConditions.push("streamer_id = ?");
+      params.push(streamerId);
+    }
+
+    if (startTime) {
+      whereConditions.push("record_start_time >= ?");
+      params.push(startTime);
+    }
+
+    if (endTime) {
+      whereConditions.push("record_start_time <= ?");
+      params.push(endTime);
+    }
+
+    const whereClause = `WHERE ${whereConditions.join(" AND ")}`;
+
+    const sql = `
+      SELECT COALESCE(SUM(video_duration), 0) as total_duration
+      FROM ${this.tableName}
+      ${whereClause}
+    `;
+
+    const stmt = this.db.prepare(sql);
+    const result = stmt.get(...params) as { total_duration: number };
+
+    return result.total_duration || 0;
   }
 }

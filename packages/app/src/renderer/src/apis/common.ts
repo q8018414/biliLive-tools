@@ -1,7 +1,7 @@
 import request from "./request";
 import configApi from "./config";
 
-import type { DanmuItem } from "@biliLive-tools/types";
+import type { Danmu, SC, Gift, Guard } from "@biliLive-tools/types";
 
 export const getStreamLogs = async () => {
   let key = window.localStorage.getItem("key");
@@ -37,6 +37,22 @@ export const getDanmaStream = async (recorderId: string) => {
     `${request.defaults.baseURL}/sse/recorder/danma?auth=${key}&id=${recorderId}`,
   );
   return eventSource;
+};
+
+export const getMonitorDanmaSocket = async (): Promise<WebSocket> => {
+  let key = window.localStorage.getItem("key");
+  if (!window.isWeb) {
+    const appConfig = await configApi.get();
+    key = appConfig.passKey;
+  }
+
+  const url = new URL(
+    "/recorder/ws/monitor-danma",
+    request.defaults.baseURL || window.location.origin,
+  );
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  if (key) url.searchParams.set("auth", key);
+  return new WebSocket(url);
 };
 
 export const getRunningTaskNum = async () => {
@@ -75,6 +91,7 @@ export const getFiles = async (params: {
     type: "file" | "directory";
     name: string;
     path: string;
+    size?: number;
   }[];
   parent: string;
 }> => {
@@ -88,7 +105,7 @@ export const getFiles = async (params: {
 };
 
 const fileJoin = async (dir: string, name: string): Promise<string> => {
-  const res = await request.post(`/common/fileJoin`, {
+  const res = await request.post(`/files/join`, {
     dir,
     name,
   });
@@ -114,7 +131,7 @@ export async function parseMeta(files: {
   duration: number;
   platform: string | null;
 }> {
-  const res = await request.post("/common/parseMeta", files);
+  const res = await request.post("/common/parse-video-metadata", files);
   return res.data;
 }
 
@@ -134,7 +151,7 @@ export async function uploadCover(file: File): Promise<{
 }> {
   const formData = new FormData();
   formData.append("file", file);
-  const res = await request.post("/common/cover/upload", formData, {
+  const res = await request.post("/files/cover/upload", formData, {
     headers: {
       "Content-Type": "multipart/form-data",
     },
@@ -144,6 +161,16 @@ export async function uploadCover(file: File): Promise<{
 
 export async function appStartTime(): Promise<number> {
   const res = await request.get(`/common/appStartTime`);
+  return res.data;
+}
+
+export async function appStatistics(): Promise<{
+  startTime: number | null;
+  videoTotalDuaration: number | null;
+  recordingNum: number;
+  recorderNum: number;
+}> {
+  const res = await request.get(`/common/statistics`);
   return res.data;
 }
 
@@ -182,28 +209,31 @@ export const applyVideoId = async (
   expireAt: number;
   type: string;
 }> => {
-  const res = await request.post(`/common/apply-video-id`, {
+  const res = await request.post(`/common/applyVideoId`, {
     videoPath,
   });
   return res.data;
 };
 
-export const getVideo = async (videoId: string): Promise<string> => {
+export const getVideo = (videoId: string): string => {
   return `${request.defaults.baseURL}/common/video/${videoId}`;
 };
 
-export const parseDanmu = async (
-  filepath: string,
-): Promise<{
-  danmu: DanmuItem[];
-  sc: DanmuItem[];
+export interface ParsedDanmu {
+  danmu: Danmu[];
+  sc: SC[];
+  gift: Gift[];
+  guard: Guard[];
   metadata: {
-    video_start_time?: number;
+    video_start_time?: number | null;
+    streamer?: string | null;
+    room_id?: string | null;
+    live_title?: string | null;
   };
-}> => {
-  const res = await request.post("/common/parseDanmu", {
-    filepath,
-  });
+}
+
+export const parseDanmu = async (filepath: string, signal?: AbortSignal): Promise<ParsedDanmu> => {
+  const res = await request.post("/common/parseDanmu", { filepath }, { signal });
   return res.data;
 };
 
@@ -256,7 +286,7 @@ export const checkUpdate = async (): Promise<{
  * 获取缓存文件夹路径
  */
 export const getTempPath = async (): Promise<string> => {
-  const res = await request.get("/common/tempPath");
+  const res = await request.get("/files/temp");
   return res.data;
 };
 
@@ -264,9 +294,22 @@ export const getTempPath = async (): Promise<string> => {
  * 文件是否存在
  */
 export const fileExists = async (filepath: string): Promise<boolean> => {
-  const res = await request.post("/common/fileExists", {
+  const res = await request.post("/files/exists", {
     filepath,
   });
+  return res.data;
+};
+
+/**
+ * 获取磁盘空间信息
+ */
+export const getDiskSpace = async (): Promise<{
+  total: number;
+  free: number;
+  used: number;
+  usedPercentage: number;
+}> => {
+  const res = await request.get("/common/diskSpace");
   return res.data;
 };
 
@@ -279,6 +322,7 @@ const common = {
   getFontList,
   uploadCover,
   appStartTime,
+  appStatistics,
   getDanmaStream,
   exportLogs,
   getLogContent,
@@ -298,6 +342,7 @@ const common = {
   readLLCProject,
   writeLLCProject,
   fileExists,
+  getDiskSpace,
 };
 
 export default common;

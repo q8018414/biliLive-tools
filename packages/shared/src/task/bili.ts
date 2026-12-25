@@ -1,11 +1,15 @@
 import path from "node:path";
 import fs from "fs-extra";
 import axios from "axios";
+import pLimit from "p-limit";
 
-import { Client, TvQrcodeLogin, WebVideoUploader, utils } from "@renmu/bili-api";
+import { Client, TvQrcodeLogin, WebQrcodeLogin, WebVideoUploader, utils } from "@renmu/bili-api";
+import { getRoomIdFromURL, resolveShortURL } from "@bililive-tools/bilibili-recorder/url.js";
+import { parseBiliCookie } from "../biliLogin.js";
 import M3U8Downloader from "@renmu/m3u8-downloader";
 import { appConfig } from "../config.js";
 import { container } from "../index.js";
+import { statisticsService } from "../db/index.js";
 
 import {
   BiliAddVideoTask,
@@ -16,15 +20,53 @@ import {
   BilibiliLiveDownloadVideoTask,
 } from "./task.js";
 import log from "../utils/log.js";
-import { sleep, encrypt, decrypt, getTempPath, trashItem, uuid } from "../utils/index.js";
+import {
+  sleep,
+  encrypt,
+  decrypt,
+  getTempPath,
+  replaceExtName,
+  trashItem,
+  uuid,
+} from "../utils/index.js";
 import { sendNotify } from "../notify.js";
-import { getBinPath } from "./video.js";
+import { getBinPath, pasrseMetadata, promiseTask } from "./video.js";
+import {
+  formatTitle,
+  formatSeasonTitle,
+  formatPartTitle,
+  formatDesc,
+  buildRoomLink,
+} from "../utils/webhook.js";
 
 import type { BiliupConfig, BiliUser, AppConfig as AppConfigType } from "@biliLive-tools/types";
 import type { MediaOptions, DescV2 } from "@renmu/bili-api/dist/types/index.js";
+import type { WebCredential } from "@renmu/bili-api";
 import type { Item as MediaItem } from "./BiliCheckQueue.js";
 
 type ClientInstance = InstanceType<typeof Client>;
+type ParsedUploadFileMeta = Awaited<ReturnType<typeof pasrseMetadata>>;
+type UploadFileMeta = ParsedUploadFileMeta & {
+  index?: number;
+};
+type UploadFileItem = {
+  path: string;
+  title?: string;
+  meta?: UploadFileMeta;
+};
+type UploadFileInput = string[] | UploadFileItem[];
+type NormalizedUploadFileItem = {
+  path: string;
+  title: string;
+  meta?: UploadFileMeta;
+};
+type UploadFormatContext = {
+  title: string;
+  username: string;
+  time: string;
+  roomId: string | number;
+  filename: string;
+};
 
 // 用于存储最近发送的通知，key为aid，value为发送时间戳
 const notificationCache = new Map<number, number>();
@@ -40,7 +82,7 @@ async function sendNotifyWithThrottle(
   title: string,
   desp: string,
   aid: number,
-  options?: { type?: "mediaStatusCheck" },
+  options?: Parameters<typeof sendNotify>[2],
 ) {
   const now = Date.now();
   const lastNotificationTime = notificationCache.get(aid);
@@ -66,7 +108,7 @@ async function sendNotifyWithThrottle(
 /**
  * 生成client
  */
-function createClient(uid?: number) {
+async function createClient(uid?: number) {
   const client = new Client();
 
   const mid = uid || appConfig.get("uid");
@@ -76,7 +118,42 @@ function createClient(uid?: number) {
   }
   const user = readUser(mid);
   if (user) {
-    client.setAuth(user!.cookie, user!.mid, user!.accessToken);
+    await client.setAuth(user.cookie, user.mid, user.accessToken);
+    const key = `bili_ticket_${mid}`;
+    const cached = statisticsService.query(key);
+    let ticketCookie: { bili_ticket: string; bili_ticket_expires: number } | undefined;
+    if (cached) {
+      try {
+        const value = JSON.parse(cached.value);
+        if (
+          typeof value?.bili_ticket === "string" &&
+          value.bili_ticket &&
+          typeof value.bili_ticket_expires === "number" &&
+          value.bili_ticket_expires > Math.floor(Date.now() / 1000)
+        ) {
+          ticketCookie = value;
+        }
+      } catch {
+        log.warn("bili_ticket 缓存解析失败", mid);
+      }
+    }
+    if (!ticketCookie) {
+      const ticket = await client.common.getBiliTicket(true);
+      ticketCookie = {
+        bili_ticket: ticket.ticket,
+        bili_ticket_expires: ticket.created_at + ticket.ttl,
+      };
+      statisticsService.addOrUpdate({
+        where: { stat_key: key },
+        create: { stat_key: key, value: JSON.stringify(ticketCookie) },
+      });
+    }
+    await client.setAuth({ ...user.cookie, ...ticketCookie }, user.mid, user.accessToken);
+
+    // console.log(`已使用用户 ${user.name}(${user.mid}) 的cookie创建client`, {
+    //   ...user.cookie,
+    //   ...ticketCookie,
+    // });
     return client;
   } else {
     log.error("用户不存在", mid);
@@ -84,13 +161,30 @@ function createClient(uid?: number) {
   }
 }
 
+/**
+ * 获取上传账号的昵称，用于在任务名称中区分上传账号
+ * @param uid 用户uid，为空时使用当前默认账号
+ */
+function getUserName(uid?: number): string {
+  const mid = uid || appConfig.get("uid");
+  if (!mid) return "";
+
+  try {
+    const user = readUser(mid);
+    return user?.name || `${mid}`;
+  } catch (error) {
+    log.error("读取用户昵称失败", error);
+    return `${mid}`;
+  }
+}
+
 export async function getRoomInfo(room_id: number, uid?: number) {
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.live.getRoomInfo(room_id);
 }
 
 export async function getSliceList(liveUid: number) {
-  const client = createClient();
+  const client = await createClient();
   return client.live.getSliceList({
     live_uid: liveUid,
     time_range: 3,
@@ -105,7 +199,7 @@ export async function getSliceStream(params: {
   end_time: number;
   live_uid: number;
 }) {
-  const client = createClient();
+  const client = await createClient();
   return client.live.getSliceStream(params);
 }
 
@@ -113,17 +207,17 @@ export async function getArchives(
   params?: Parameters<ClientInstance["platform"]["getArchives"]>[0],
   uid?: number,
 ) {
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.platform.getArchives(params);
 }
 
 async function checkTag(tag: string, uid: number) {
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.platform.checkTag(tag);
 }
 
 async function searchTopic(keyword: string, uid: number) {
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.platform.searchTopic({
     page_size: 20,
     offset: 0,
@@ -131,29 +225,73 @@ async function searchTopic(keyword: string, uid: number) {
   });
 }
 
-async function getUserInfo(uid: number) {
-  const client = createClient(uid);
-  return client.user.getUserInfo(uid);
+async function getUserInfo(mid: number) {
+  const client = await createClient();
+  return client.user.getUserInfo(mid);
 }
 
 async function getMyInfo(uid: number) {
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.user.getMyInfo();
 }
 
 function login() {
-  const tv = new TvQrcodeLogin();
-  return tv.login();
+  const web = new WebQrcodeLogin();
+  web.on("error", (error) => log.warn(error.data?.message || error.message || "扫码登录失败"));
+  return web.login();
 }
 
-async function getArchiveDetail(bvid: string, uid?: number) {
-  const client = createClient(uid);
-  return client.video.detail({ bvid });
+async function getArchiveDetail(videoId: string, uid?: number) {
+  const client = await createClient(uid);
+  return client.video.detail(
+    /^av\d+$/.test(videoId) ? { aid: Number(videoId.slice(2)) } : { bvid: videoId },
+  );
+}
+
+async function getSeriesInfo(seriesId: number) {
+  const client = await createClient();
+  return client.user.getSeriesInfo({ series_id: seriesId });
+}
+
+async function getSeriesVideos(params: Parameters<ClientInstance["user"]["getSeriesVideos"]>[0]) {
+  const client = await createClient();
+  return client.user.getSeriesVideos(params);
+}
+
+async function getSeasons(params: Parameters<ClientInstance["user"]["getSeasons"]>[0]) {
+  const client = await createClient();
+  return client.user.getSeasons(params);
 }
 
 async function getPlayUrl(bvid: string, cid: number, uid?: number) {
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.video.playurl({ bvid, cid, fnval: 16 | 4048, fourk: 1 });
+}
+
+async function getVideoSubtitles(bvid: string, cids: number[], uid?: number) {
+  const client = await createClient(uid);
+  const subtitles = new Map<number, { label: string; value: string }[]>();
+  if (!client.auth.cookie) return subtitles;
+
+  const video = client.video;
+  const limit = pLimit(3);
+  await Promise.all(
+    cids.map((cid) =>
+      limit(async () => {
+        try {
+          const info = await video.playerInfo({ bvid, cid });
+          const tracks = info.subtitle?.subtitles ?? [];
+          subtitles.set(
+            cid,
+            tracks.map(({ lan, lan_doc }) => ({ label: lan_doc || lan, value: lan })),
+          );
+        } catch (error) {
+          log.warn(`获取字幕列表失败：${bvid} / ${cid}`, error);
+        }
+      }),
+    ),
+  );
+  return subtitles;
 }
 
 /**
@@ -194,24 +332,46 @@ async function download(
     override?: boolean;
     onlyAudio?: boolean;
     danmu?: "none" | "xml";
+    subtitleLang?: string;
     qn?: number;
+    waitForCompletion?: boolean;
   },
   uid?: number,
 ) {
   if ((await fs.pathExists(options.output)) && !options.override)
     throw new Error(`${options.output}已存在`);
 
-  const client = createClient(uid);
+  const client = await createClient(uid);
+  if (options.subtitleLang && !client.auth.cookie) throw new Error("请先登录 B 站再下载字幕");
   const { ffmpegPath } = getBinPath();
   const tmpPath = getTempPath();
+  const { waitForCompletion, ...downloadOptions } = options;
   const command = await client.video.dashDownload(
-    { ...options, ffmpegBinPath: ffmpegPath, cachePath: tmpPath, disableVideo: options.onlyAudio },
+    {
+      ...downloadOptions,
+      ffmpegBinPath: ffmpegPath,
+      cachePath: tmpPath,
+      disableVideo: options.onlyAudio,
+    },
     {
       // @ts-ignore
       qn: Number(options.qn),
     },
     false,
   );
+
+  const { bvid, cid, output, subtitleLang } = options;
+  const downloadSubtitle = async () => {
+    if (!subtitleLang) return;
+    const srtPath = replaceExtName(output, ".srt");
+    if (!options.override && (await fs.pathExists(srtPath))) return;
+    await client.video.downloadSubtitle({ bvid, cid, lan: subtitleLang, output: srtPath });
+  };
+  const downloadDanmu = async () => {
+    if (!options.danmu || options.danmu === "none") return;
+    const data = await client.video.getAllDm({ bvid, cid });
+    await fs.writeFile(replaceExtName(output, ".xml"), await utils.protoBufToXml(data));
+  };
 
   const task = new BiliDownloadVideoTask(
     command,
@@ -220,23 +380,19 @@ async function download(
     },
     {
       onEnd: async () => {
-        if (options.danmu !== "none") {
-          const data = await client.video.getAllDm({ bvid: options.bvid, cid: options.cid });
-          const xmlContent = await utils.protoBufToXml(data);
-          fs.writeFile(
-            path.join(path.dirname(options.output), `${path.parse(options.output).name}.xml`),
-            xmlContent,
-          );
-        }
+        const [subtitle, danmu] = await Promise.allSettled([downloadSubtitle(), downloadDanmu()]);
+        const errors: string[] = [];
+        if (subtitle.status === "rejected") errors.push(`字幕下载失败：${subtitle.reason}`);
+        if (danmu.status === "rejected") errors.push(`弹幕下载失败：${danmu.reason}`);
+        if (errors.length) throw new Error(`视频已保存，${errors.join("，")}`);
       },
     },
   );
 
+  const completion = waitForCompletion ? promiseTask(task) : undefined;
   taskQueue.addTask(task, false);
-
-  return {
-    taskId: task.taskId,
-  };
+  if (completion) await completion;
+  return { taskId: task.taskId };
 }
 
 /**
@@ -305,13 +461,28 @@ export function formatOptions(options: BiliupConfig, coverDir: string | undefine
     cover = undefined;
   }
 
-  const data: MediaOptions = {
+  // 联合投稿时自动设置copyright为3
+  const hasStaffs = !!(options.staffs && options.staffs.length > 0);
+  const finalCopyright = hasStaffs ? 3 : options.copyright;
+
+  let creationStatement: { id: -1 | 1 | 2 | 3 | 4 } | undefined = undefined;
+  if (finalCopyright === 1 || finalCopyright === 3) {
+    if (options.creationStatement) {
+      creationStatement = { id: options.creationStatement };
+    }
+    if (finalCopyright === 3 && !options.creationStatement) {
+      creationStatement = { id: -1 };
+    }
+  }
+
+  const data = {
     cover: cover,
     title: options.title,
-    tid: options.tid,
+    // 移除老分区后，web的默认分区为21
+    tid: 21,
     human_type2: options.human_type2,
     tag: tags.slice(0, 10).join(","),
-    copyright: options.copyright,
+    copyright: finalCopyright,
     source: options.source,
     dolby: options.dolby,
     lossless_music: options.hires,
@@ -319,7 +490,7 @@ export function formatOptions(options: BiliupConfig, coverDir: string | undefine
     up_close_danmu: options.closeDanmu ? true : false,
     up_close_reply: options.closeReply ? true : false,
     up_selection_reply: options.selectiionReply ? true : false,
-    open_elec: options.openElec,
+    open_elec: 0,
     desc_v2: hasAt ? descV2 : undefined,
     desc: desc,
     recreate: options.recreate || -1,
@@ -327,16 +498,27 @@ export function formatOptions(options: BiliupConfig, coverDir: string | undefine
     topic_id: options.topic_id,
     mission_id: options.mission_id,
     is_only_self: options.is_only_self || 0,
+    space_hidden: options.space_hidden || 2,
     dtime: options.dtime ? options.dtime : undefined,
+    act_reserve: options.act_reserve ? options.act_reserve : undefined,
+    staffs:
+      options.staffs && options.staffs.length > 0
+        ? options.staffs.map((s: any) => ({ title: s.title, mid: Number(s.mid) }))
+        : undefined,
+    watermark:
+      finalCopyright === 2 || options.watermark === undefined
+        ? undefined
+        : { state: options.watermark },
+    creation_statement: creationStatement,
   };
-  return data;
+  return data as MediaOptions;
 }
 
 /**
  * 合集列表
  */
 async function getSeasonList(uid: number) {
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.platform.getSeasonList({
     pn: 1,
     ps: 100,
@@ -353,10 +535,7 @@ export async function addMediaApi(
 ) {
   const globalConfig = container.resolve("globalConfig");
   const mediaOptions = formatOptions(options, path.join(globalConfig.userDataPath, "cover"));
-  const client = createClient(uid);
-  if (appConfig?.get("biliUpload")?.useBCutAPI) {
-    return client.platform.addMediaBCutApi(video, mediaOptions);
-  }
+  const client = await createClient(uid);
   return client.platform.addMediaWebApiV3(video, mediaOptions);
 }
 
@@ -369,12 +548,14 @@ export async function editMediaApi(
   video: { cid: number; filename: string; title: string; desc?: string }[],
   options: BiliupConfig,
 ) {
-  const mediaOptions = {};
-  console.log("编辑视频", options);
+  const mediaOptions = {
+    sortByCid: options.sortByCid,
+  };
+  // console.log("编辑视频", options);
 
   // const globalConfig = container.resolve("globalConfig");
   // const mediaOptions = formatOptions(options, path.join(globalConfig.userDataPath, "cover"));
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.platform.editMediaWebApi(video, { aid, ...mediaOptions }, "append");
 }
 
@@ -396,6 +577,7 @@ function formatMediaOptions(options: AppConfigType["biliUpload"]) {
     zone: zone,
     limitRate: Math.floor((options.limitRate || 0) / (options.concurrency || 1)),
     bcutPreUpload: true,
+    lineBlacklist: ["cs-bldsa"],
   };
 }
 
@@ -425,7 +607,18 @@ async function biliMediaAction(
             `《${media.title}》稿件审核通过`,
             `请前往B站创作中心查看详情\n稿件名：${media.title}`,
             options.aid!,
-            { type: "mediaStatusCheck" },
+            {
+              type: "mediaStatusCheck",
+              context: {
+                event: "media_status_success",
+                eventLabel: "稿件审核通过",
+                aid: options.aid,
+                mediaTitle: media.title,
+                mediaStatus: media.state_desc,
+                mediaStateCode: media.state,
+                uid: options.uid,
+              },
+            },
           );
         } catch (error) {
           log.error("发送通知失败", error);
@@ -435,15 +628,17 @@ async function biliMediaAction(
     // 评论
     if (options.comment) {
       try {
-        const client = createClient(options.uid);
+        const client = await createClient(options.uid);
         const res = await client.reply.add({
           oid: options.aid,
           type: 1,
           message: options.comment,
           plat: 1,
         });
-        await sleep(5000);
-        await client.reply.top({ oid: options.aid, type: 1, action: 1, rpid: res.rpid });
+        if (options.top) {
+          await sleep(5000);
+          await client.reply.top({ oid: options.aid, type: 1, action: 1, rpid: res.rpid });
+        }
       } catch (error) {
         log.error("评论失败", error);
       }
@@ -468,7 +663,18 @@ async function biliMediaAction(
             `《${media.title}》稿件审核未通过`,
             `请前往B站创作中心查看详情\n稿件名：${media.title}\n状态：${media.state_desc}\n状态码：${media.state}`,
             options.aid!,
-            { type: "mediaStatusCheck" },
+            {
+              type: "mediaStatusCheck",
+              context: {
+                event: "media_status_failure",
+                eventLabel: "稿件审核未通过",
+                aid: options.aid,
+                mediaTitle: media.title,
+                mediaStatus: media.state_desc,
+                mediaStateCode: media.state,
+                uid: options.uid,
+              },
+            },
           );
         } catch (error) {
           log.error("发送通知失败", error);
@@ -478,16 +684,204 @@ async function biliMediaAction(
   }
 }
 
+function normalizeUploadFiles(filePath: UploadFileInput): NormalizedUploadFileItem[] {
+  return filePath.map((item) => {
+    if (typeof item === "string") {
+      return {
+        path: item,
+        title: path.parse(item).name,
+      };
+    }
+
+    return {
+      path: item.path,
+      title: item.title ?? path.parse(item.path).name,
+      meta: item.meta,
+    };
+  });
+}
+
+async function resolveUploadFileMeta(
+  item: NormalizedUploadFileItem,
+  onErrorMessage: string,
+): Promise<UploadFileMeta | null> {
+  if (item.meta !== undefined) {
+    return item.meta;
+  }
+
+  try {
+    return await pasrseMetadata({
+      videoFilePath: item.path,
+    });
+  } catch (e) {
+    log.warn(onErrorMessage, e);
+    return null;
+  }
+}
+
+function getUploadFormatContext(
+  meta: UploadFileMeta | null,
+  filePath: string,
+): UploadFormatContext | null {
+  if (!meta?.title || !meta.username || !meta.roomId || !meta.startTimestamp) {
+    return null;
+  }
+
+  const filename = path.parse(filePath).name;
+  return {
+    title: meta.title,
+    username: meta.username,
+    time: new Date(meta.startTimestamp * 1000).toISOString(),
+    roomId: meta.roomId,
+    filename: filename,
+  };
+}
+
+function hasTemplateVariable(template?: string) {
+  return !!template?.trim() && (template.includes("{{") || template.includes("<%"));
+}
+
+/**
+ * 预格式化选项
+ * 解析视频元数据并格式化标题、分P标题和转载来源
+ * @param options 上传配置
+ * @param filePath 视频文件路径数组
+ * @returns 格式化后的配置
+ */
+export async function preFormatOptions(
+  options: BiliupConfig,
+  filePath: UploadFileInput,
+): Promise<{
+  options: BiliupConfig;
+  videos: { path: string; title: string }[];
+}> {
+  if (filePath.length === 0) {
+    return { options, videos: [] };
+  }
+
+  const normalizedFiles = normalizeUploadFiles(filePath);
+
+  // 判断是否需要解析元数据
+  const needParseForTitle = hasTemplateVariable(options.title);
+  const needParseForSource = options.copyright === 2 && !options.source;
+  const needParseForPartTitle = hasTemplateVariable(options.partTitleTemplate);
+  const needParseForDesc = hasTemplateVariable(options.desc);
+  const needParseForSeasonTitle =
+    !!options.seasonId &&
+    hasTemplateVariable(options.seasonTitleTemplate) &&
+    options.seasonTitleTemplate?.trim() !== "{{mediaTitle}}";
+
+  const resultOptions = { ...options };
+  const formatSeasonOptions = (context?: UploadFormatContext | null) => {
+    if (options.seasonId) {
+      resultOptions.seasonTitleTemplate = formatSeasonTitle(
+        {
+          filename: path.parse(normalizedFiles[0].path).name,
+          ...context,
+          mediaTitle: resultOptions.title,
+        },
+        options.seasonTitleTemplate,
+      );
+    }
+  };
+
+  if (
+    !needParseForTitle &&
+    !needParseForSource &&
+    !needParseForPartTitle &&
+    !needParseForDesc &&
+    !needParseForSeasonTitle
+  ) {
+    formatSeasonOptions();
+    // 不需要解析，直接返回
+    return {
+      options: resultOptions,
+      videos: normalizedFiles.map((item) => ({
+        path: item.path,
+        title: item.title,
+      })),
+    };
+  }
+
+  let firstFormatContext: UploadFormatContext | null = null;
+  if (needParseForTitle || needParseForDesc || needParseForSource || needParseForSeasonTitle) {
+    const firstFile = normalizedFiles[0];
+    const firstMeta = await resolveUploadFileMeta(firstFile, "解析视频文件信息失败");
+    firstFormatContext = getUploadFormatContext(firstMeta, firstFile.path);
+
+    // 格式化主标题
+    if (needParseForTitle && firstFormatContext) {
+      resultOptions.title = formatTitle(firstFormatContext, options.title);
+    }
+
+    // 格式化简介
+    if (needParseForDesc && firstFormatContext) {
+      resultOptions.desc = formatDesc(firstFormatContext, options.desc!);
+    }
+
+    // 处理转载来源
+    if (needParseForSource) {
+      if (firstMeta?.platform && firstMeta.roomId) {
+        const source = buildRoomLink(firstMeta.platform, firstMeta.roomId);
+        if (source) {
+          resultOptions.source = source;
+        } else {
+          log.warn(
+            `构建转载来源链接失败，平台${firstMeta.platform}或房间号${firstMeta.roomId}可能无效`,
+          );
+        }
+      }
+      if (!resultOptions.source && firstMeta?.roomId) {
+        // 如果平台信息不可用，但有房间号，尝试使用房间号
+        resultOptions.source = firstMeta.roomId;
+      }
+    }
+  }
+
+  formatSeasonOptions(firstFormatContext);
+
+  // 格式化分P标题
+  const videos: { path: string; title: string }[] = [];
+  if (needParseForPartTitle) {
+    for (let i = 0; i < normalizedFiles.length; i++) {
+      const item = normalizedFiles[i];
+      const itemMeta = await resolveUploadFileMeta(item, `解析分P[${i + 1}]元数据失败，使用原标题`);
+      const itemFormatContext = getUploadFormatContext(itemMeta, item.path);
+
+      if (itemFormatContext) {
+        const formattedTitle = formatPartTitle(
+          {
+            ...itemFormatContext,
+            index: itemMeta?.index ?? i + 1,
+          },
+          options.partTitleTemplate!,
+        );
+        videos.push({ path: item.path, title: formattedTitle });
+      } else {
+        videos.push({ path: item.path, title: item.title });
+        log.warn(`分P[${i + 1}]元数据不完整，使用原标题`);
+      }
+    }
+  } else {
+    // 不需要格式化分P标题，使用原标题
+    for (const item of normalizedFiles) {
+      videos.push({ path: item.path, title: item.title });
+    }
+  }
+
+  return { options: resultOptions, videos };
+}
+
+// 排队期间可以取消或追加分 P，审核通过后只清理最初选择且实际提交的文件。
+function getSubmittedFiles(videos: { path: string }[], submittedPaths: ReadonlySet<string>) {
+  return videos.map((video) => video.path).filter((file) => submittedPaths.has(file));
+}
+
 /**
  * 上传稿件
  */
 async function addMedia(
-  filePath:
-    | string[]
-    | {
-        path: string;
-        title?: string;
-      }[],
+  filePath: UploadFileInput,
   options: BiliupConfig,
   uid: number,
   extraOptions?: {
@@ -498,36 +892,43 @@ async function addMedia(
     checkCallback?: (status: "completed" | "error") => void;
   },
 ) {
-  if (options.title.length > 80) {
+  // 预格式化选项（解析元数据、格式化标题等）
+  const { options: formattedOptions, videos } = await preFormatOptions(options, filePath);
+
+  if (formattedOptions.title.length > 80) {
     throw new Error("标题不能超过80个字符");
   }
-  const client = createClient(uid);
+  const client = await createClient(uid);
+  const userName = getUserName(uid);
 
   const pTask = new BiliAddVideoTask(
     {
-      name: `创建稿件：${options.title}`,
+      name: `创建稿件：${formattedOptions.title}${userName ? `(${userName})` : ""}`,
       uid,
-      mediaOptions: options,
+      mediaOptions: formattedOptions,
     },
     {
-      onEnd: async (data: { aid: number; bvid: string }) => {
+      onEnd: async (data, submittedPaths) => {
         try {
           // 合集相关功能
-          if (options.seasonId) {
+          if (formattedOptions.seasonId) {
             const archive = await client.platform.getArchive({ aid: data.aid });
             const cid = archive.videos[0].cid;
-            let sectionId = options.sectionId;
-            if (!options.sectionId) {
-              sectionId = (await client.platform.getSeasonDetail(options.seasonId)).sections
-                .sections[0].id;
+            let sectionId = formattedOptions.sectionId;
+            if (!formattedOptions.sectionId) {
+              sectionId = (await client.platform.getSeasonDetail(formattedOptions.seasonId))
+                .sections.sections[0].id;
+            }
+            if (!sectionId) {
+              throw new Error("无法获取合集分区ID");
             }
             client.platform.addMedia2Season({
-              sectionId: sectionId!,
+              sectionId: sectionId,
               episodes: [
                 {
                   aid: data.aid,
                   cid: cid,
-                  title: options.title,
+                  title: formattedOptions.seasonTitleTemplate || formattedOptions.title,
                 },
               ],
             });
@@ -538,7 +939,7 @@ async function addMedia(
         // 稿件检查
         if (
           extraOptions?.forceCheck ||
-          (options.autoComment && options.comment) ||
+          (formattedOptions.autoComment && formattedOptions.comment) ||
           appConfig.get("notification")?.task?.mediaStatusCheck?.length ||
           extraOptions?.afterUploadDeletAction === "deleteAfterCheck"
         ) {
@@ -548,16 +949,16 @@ async function addMedia(
             uid: uid,
           });
 
-          commentQueue.once("update", (_, status, media) => {
+          commentQueue.once(`update:${data.aid}`, (status, media) => {
             biliMediaAction(
               status,
               {
-                comment: options.autoComment ? options.comment : "",
-                top: options.commentTop || false,
+                comment: formattedOptions.autoComment ? formattedOptions.comment : "",
+                top: formattedOptions.commentTop || false,
                 notification: !!appConfig.get("notification")?.task?.mediaStatusCheck?.length,
                 removeOriginAfterUploadCheck:
                   extraOptions?.afterUploadDeletAction === "deleteAfterCheck",
-                files: filePath.map((item) => (typeof item === "string" ? item : item.path)),
+                files: getSubmittedFiles(videos, submittedPaths),
                 uid: uid,
                 aid: data.aid,
               },
@@ -569,9 +970,9 @@ async function addMedia(
 
         // 处理上传后操作
         if (extraOptions?.afterUploadDeletAction === "delete") {
-          for (const item of filePath) {
+          for (const video of videos) {
             try {
-              trashItem(typeof item === "string" ? item : item.path);
+              trashItem(video.path);
             } catch (error) {
               log.error("删除源文件失败", error);
             }
@@ -583,11 +984,7 @@ async function addMedia(
 
   const config = appConfig.getAll();
   const uploadOptions = config.biliUpload;
-  for (const item of filePath) {
-    const part = {
-      path: typeof item === "string" ? item : item.path,
-      title: typeof item === "string" ? path.parse(item).name : item.title,
-    };
+  for (const part of videos) {
     const uploader = new WebVideoUploader(part, client.auth, formatMediaOptions(uploadOptions));
 
     const task = new BiliPartVideoTask(
@@ -614,37 +1011,40 @@ async function addMedia(
  */
 export async function editMedia(
   aid: number,
-  filePath:
-    | string[]
-    | {
-        path: string;
-        title?: string;
-      }[],
-  options: BiliupConfig | any,
+  filePath: UploadFileInput,
+  options: BiliupConfig,
   uid: number,
   extraOptions?: {
     limitedUploadTime?: [] | [string, string];
     afterUploadDeletAction?: "none" | "delete" | "deleteAfterCheck";
     // 强制检查稿件状态
     forceCheck?: boolean;
+    // 用于排序，按照列表顺序排序，cid可能为空，如果cid为空从上传分P件名中提取cid
+    sortParams?: { filePath: string; cid?: number }[];
     checkCallback?: (status: "completed" | "error") => void;
   },
 ) {
   if (filePath.length === 0) {
     throw new Error("请至少上传一个视频");
   }
-  const client = createClient(uid);
-  const title = typeof filePath[0] === "string" ? filePath[0] : filePath[0].title;
+
+  // 预格式化选项（解析元数据、格式化标题等）
+  const { options: formattedOptions, videos } = await preFormatOptions(options, filePath);
+
+  const client = await createClient(uid);
+  const title = videos[0].title;
+  const userName = getUserName(uid);
 
   const pTask = new BiliEditVideoTask(
     {
-      name: `编辑稿件：${title}`,
+      name: `编辑稿件：${title}${userName ? `(${userName})` : ""}`,
       uid,
-      mediaOptions: options,
+      mediaOptions: formattedOptions,
       aid,
+      sortParams: extraOptions?.sortParams,
     },
     {
-      onEnd: async () => {
+      onEnd: async (_data, submittedPaths) => {
         // 审核检查
         if (
           extraOptions?.forceCheck ||
@@ -653,8 +1053,7 @@ export async function editMedia(
         ) {
           const commentQueue = container.resolve("commentQueue");
           commentQueue.add({ aid: aid, uid });
-          commentQueue.once("update", (_, status, media) => {
-            console.log("审核结果", status, media);
+          commentQueue.once(`update:${aid}`, (status, media) => {
             biliMediaAction(
               status,
               {
@@ -663,7 +1062,7 @@ export async function editMedia(
                 notification: !!appConfig.get("notification")?.task?.mediaStatusCheck?.length,
                 removeOriginAfterUploadCheck:
                   extraOptions?.afterUploadDeletAction === "deleteAfterCheck",
-                files: filePath.map((item) => (typeof item === "string" ? item : item.path)),
+                files: getSubmittedFiles(videos, submittedPaths),
                 uid: uid,
                 aid: aid,
               },
@@ -674,9 +1073,9 @@ export async function editMedia(
         }
         // 处理上传后操作
         if (extraOptions?.afterUploadDeletAction === "delete") {
-          for (const item of filePath) {
+          for (const video of videos) {
             try {
-              trashItem(typeof item === "string" ? item : item.path);
+              trashItem(video.path);
             } catch (error) {
               log.error("删除源文件失败", error);
             }
@@ -688,11 +1087,7 @@ export async function editMedia(
 
   const config = appConfig.getAll();
   const uploadOptions = config.biliUpload;
-  for (const item of filePath) {
-    const part = {
-      path: typeof item === "string" ? item : item.path,
-      title: typeof item === "string" ? path.parse(item).name : item.title,
-    };
+  for (const part of videos) {
     const uploader = new WebVideoUploader(part, client.auth, formatMediaOptions(uploadOptions));
 
     const task = new BiliPartVideoTask(
@@ -717,7 +1112,7 @@ export async function editMedia(
 /**
  * 为稿件任务添加额外的视频任务
  */
-export function addExtraVideoTask(pTaskId: string, filePath: string, partName: string) {
+export async function addExtraVideoTask(pTaskId: string, filePath: string, partName: string) {
   const pTask = taskQueue.queryTask(pTaskId) as BiliAddVideoTask;
   if (!pTask) {
     throw new Error("任务不存在");
@@ -731,7 +1126,7 @@ export function addExtraVideoTask(pTaskId: string, filePath: string, partName: s
     path: filePath,
     title: partName,
   };
-  const client = createClient(pTask.uid);
+  const client = await createClient(pTask.uid);
   const uploader = new WebVideoUploader(part, client.auth, formatMediaOptions(uploadOptions));
 
   const task = new BiliPartVideoTask(
@@ -760,7 +1155,11 @@ async function editVideoPartName(taskId: string, partName: string) {
   if (task.type !== "biliUpload") {
     throw new Error("不支持的任务类型");
   }
+  if (!task.command) {
+    throw new Error("任务已结束");
+  }
   task.command.title = partName;
+  task.extra = { ...task.extra, title: partName };
   task.name = `上传视频：${partName}(${path.parse(task.command.filePath).base})`;
 }
 
@@ -775,9 +1174,12 @@ async function queryVideoStatus(taskId: string) {
   if (task.type !== "bili") {
     throw new Error("不支持的任务类型");
   }
-  const client = createClient(task.uid);
+  const client = await createClient(task.uid);
   const res = await client.platform.getArchive({ aid: Number(task.output) });
-  return res;
+  return {
+    state: res.archive.state,
+    state_desc: res.archive.state_desc,
+  };
 }
 
 async function getSessionId(
@@ -806,7 +1208,7 @@ async function getSessionId(
   season_price: number;
   is_opened: number;
 }> {
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.platform.getSessionId(aid);
 }
 
@@ -814,29 +1216,13 @@ async function getSessionId(
  * 获取创作中心的稿件详情
  */
 async function getPlatformArchiveDetail(aid: number, uid: number) {
-  const client = createClient(uid);
+  const client = await createClient(uid);
   return client.platform.getArchive({ aid });
-}
-
-/**
- * 获取投稿分区
- */
-async function getPlatformPre(uid: number) {
-  const client = createClient(uid);
-  return client.platform.getArchivePre();
-}
-
-/**
- * 获取分区简介信息
- */
-async function getTypeDesc(tid: number, uid: number) {
-  const client = createClient(uid);
-  return client.platform.getTypeDesc(tid);
 }
 
 // 验证配置
 export const validateBiliupConfig = (config: BiliupConfig): [boolean, string | null] => {
-  let msg: string | undefined = undefined;
+  let msg: string | null = null;
   if (!config.title) {
     msg = "标题不能为空";
   }
@@ -849,9 +1235,13 @@ export const validateBiliupConfig = (config: BiliupConfig): [boolean, string | n
     if (config.topic_name) {
       msg = "转载类型稿件不支持活动参加哦~";
     }
+  } else if (config.copyright === 3) {
+    if (!config.creationStatement) {
+      msg = "必须选择一个创作声明";
+    }
   }
   if (config.tag.length === 0) {
-    msg = "标签不能为空";
+    msg = "标签至少存在一个";
   }
   if (config.tag.length > 10) {
     msg = "标签不能超过10个";
@@ -913,7 +1303,7 @@ const decodeUser = (data: string) => {
 
   return {
     ...user,
-    expires: expires * 1000,
+    expires: user.platform === "Web" ? user.expires || 0 : expires * 1000,
   };
 };
 
@@ -957,12 +1347,51 @@ export const addUser = async (data: any) => {
   await updateUserInfo(user.mid);
 };
 
+export const addWebUser = async (user: BiliUser) => {
+  const client = new Client();
+  await client.setAuth(user.cookie, user.mid);
+  const info = await client.user.getMyInfo();
+  await writeUser({ ...user, name: info.profile.name, avatar: info.profile.face });
+};
+
+/** 用手动导入的 Cookie 更新指定账号，验证成功前不修改原授权。 */
+export const importUserCookie = async (uid: number, value: string) => {
+  if (!readUser(uid)) throw new Error("用户不存在");
+  const cookie = parseBiliCookie(value);
+  if (Number(cookie.DedeUserID) !== uid) throw new Error("Cookie 所属账号与当前账号不一致");
+  const client = new Client();
+  await client.setAuth(cookie, uid);
+  let info: Awaited<ReturnType<typeof client.user.getMyInfo>>;
+  try {
+    info = await client.user.getMyInfo();
+  } catch {
+    // 不向日志或前端传递包含 Cookie 的原始请求错误。
+    throw new Error("Cookie 校验失败，请确认 Cookie 有效或稍后重试");
+  }
+  if (Number(info?.profile?.mid) !== uid) {
+    throw new Error("Cookie 实际登录账号与当前账号不一致");
+  }
+  if (!readUser(uid)) throw new Error("用户不存在");
+  await writeUser({
+    mid: uid,
+    name: info.profile.name,
+    avatar: info.profile.face,
+    cookie,
+    expires: 0,
+    rawAuth: "{}",
+    platform: "Web",
+  });
+};
+
 /**
- * 更新授权
+ * 更新 TV 授权
  */
-const updateAuth = async (uid: number) => {
+const updateTvAuth = async (uid: number) => {
   const user = readUser(uid);
   if (!user) throw new Error("用户不存在");
+  if (!user.accessToken || !user.refreshToken) {
+    throw new Error("TV 登录账号缺少 token，请重新扫码更新授权");
+  }
   const client = new TvQrcodeLogin();
   let data: any = await client.refresh(user.accessToken, user.refreshToken);
 
@@ -985,6 +1414,71 @@ const updateAuth = async (uid: number) => {
   await writeUser(newUser);
 };
 
+const toWebCredential = (user: BiliUser): WebCredential => ({
+  SESSDATA: user.cookie.SESSDATA,
+  bili_jct: user.cookie.bili_jct,
+  DedeUserID: user.cookie.DedeUserID,
+  refresh_token: user.refreshToken!,
+  buvid3: user.cookie.buvid3,
+  buvid4: user.cookie.buvid4,
+});
+
+/**
+ * 更新 Web 授权，刷新后旧的 refresh_token 会失效
+ */
+const updateWebAuth = async (uid: number) => {
+  const user = readUser(uid);
+  if (!user) throw new Error("用户不存在");
+  if (!user.refreshToken) {
+    throw new Error("Web 登录账号缺少 refresh_token，请重新扫码更新授权");
+  }
+  const client = new WebQrcodeLogin();
+  const data = await client.refresh(toWebCredential(user));
+  if (!data.SESSDATA || !data.bili_jct || !data.DedeUserID) {
+    throw new Error("更新授权未返回完整 Cookie，请重新扫码");
+  }
+  if (Number(data.DedeUserID) !== uid) {
+    throw new Error("更新授权返回的账号与当前账号不一致");
+  }
+
+  const { expires, refresh_token, ...cookie } = data;
+  const expiresInSeconds = Number(expires);
+  await writeUser({
+    ...user,
+    rawAuth: JSON.stringify(data),
+    cookie: cookie as BiliUser["cookie"],
+    expires:
+      Number.isFinite(expiresInSeconds) && expiresInSeconds > 0 ? expiresInSeconds * 1000 : 0,
+    refreshToken: refresh_token,
+    platform: "Web",
+  });
+
+  // 授权已变更，旧的 bili_ticket 缓存不再可用
+  try {
+    statisticsService.delete(`bili_ticket_${uid}`);
+  } catch (error) {
+    log.warn("删除 bili_ticket 缓存失败", error);
+  }
+};
+
+/**
+ * 检查 Web 授权是否需要刷新，需要时刷新
+ */
+const checkWebAuth = async (user: BiliUser) => {
+  // const client = new WebQrcodeLogin();
+  // if (!(await client.checkRefresh(toWebCredential(user)))) return;
+  await updateWebAuth(user.mid);
+};
+
+/**
+ * 更新授权，Web 与 TV 账号使用各自的刷新接口
+ */
+const updateAuth = async (uid: number) => {
+  const user = readUser(uid);
+  if (!user) throw new Error("用户不存在");
+  return user.platform === "Web" ? updateWebAuth(uid) : updateTvAuth(uid);
+};
+
 // 获取cookie
 export const getCookie = (uid: number) => {
   const user = readUser(uid);
@@ -993,33 +1487,35 @@ export const getCookie = (uid: number) => {
 };
 
 // 检查b站账号有效期
-export const checkAccountLoop = () => {
+export const checkBiliAccountLoop = () => {
   const canAutoCheck = appConfig.get("biliUpload")?.accountAutoCheck ?? false;
   let interval = 24 * 60 * 60 * 1000;
   try {
     if (!canAutoCheck) return;
     const userList = readUserList();
-    // 如果有效期小于10天更新授权
+    // 账号有效期小于10天时更新授权
     userList.forEach((user) => {
-      if (!user.expires) return;
-      if (user.expires - Date.now() < 10 * 24 * 60 * 60 * 1000) {
-        const tasks = taskQueue.list();
-        const runningBiliTask = tasks
-          .filter((item) => ["bili", "biliUpload"].includes(item.type))
-          .filter((item) => item.status === "running");
-        if (runningBiliTask.length) {
-          log.warn("正在上传视频，无法更新授权，请稍后再试");
-          interval = 60 * 60 * 1000; // 1小时后再检查
-          return;
-        }
-        updateAuth(user.mid);
+      const isWeb = user.platform === "Web";
+      if (!user.refreshToken || (!isWeb && !user.accessToken)) return;
+      if (!user.expires || user.expires - Date.now() >= 10 * 24 * 60 * 60 * 1000) return;
+
+      const tasks = taskQueue.list();
+      const runningBiliTask = tasks
+        .filter((item) => ["bili", "biliUpload"].includes(item.type))
+        .filter((item) => item.status === "running");
+      if (runningBiliTask.length) {
+        log.warn("正在上传视频，无法更新授权，请稍后再试");
+        interval = 60 * 60 * 1000; // 1小时后再检查
+        return;
       }
+      const update = isWeb ? checkWebAuth(user) : updateTvAuth(user.mid);
+      void update.catch(() => log.warn(`B站账号 ${user.mid} 更新授权失败`));
     });
   } catch (e) {
     console.log("检查授权失败", e);
   } finally {
     // 24小时检查一次
-    setTimeout(checkAccountLoop, interval);
+    setTimeout(checkBiliAccountLoop, interval);
   }
 };
 
@@ -1041,7 +1537,105 @@ export async function getBuvidConf(): Promise<{
   return res.data;
 }
 
+/**
+ * 获取预约列表
+ */
+async function getReserveList(uid: number) {
+  const cookie = getCookie(uid);
+  const cookieStr = Object.entries(cookie)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+  const res = await axios.get("https://member.bilibili.com/x/vupre/web/archive/pre", {
+    headers: {
+      Cookie: cookieStr,
+      Referer: "https://member.bilibili.com/platform/upload/video/frame",
+      "User-Agent":
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    },
+  });
+  return res.data;
+}
+
+// 搜索联合投稿UP主
+export async function searchStaffUser(uid: number, kw: string) {
+  try {
+    const cookie = getCookie(uid);
+    const cookieStr = Object.entries(cookie)
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+    const res = await axios.get("https://member.bilibili.com/x/web/staff/user/search", {
+      params: { kw, t: Date.now() },
+      headers: {
+        Cookie: cookieStr,
+        Referer: "https://member.bilibili.com/platform/upload/video/frame",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      },
+    });
+    return res.data;
+  } catch (e: any) {
+    log.error("搜索联合投稿UP主失败", e?.message);
+    return { data: { users: [] } };
+  }
+}
+
+// 获取联合投稿剩余次数
+export async function getStaffRemaining(uid: number) {
+  try {
+    const cookie = getCookie(uid);
+    const cookieStr = Object.entries(cookie)
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+    const res = await axios.get("https://member.bilibili.com/x/vupre/web/archive/pre", {
+      params: { lang: "cn", t: Date.now() },
+      headers: {
+        Cookie: cookieStr,
+        Referer: "https://member.bilibili.com/platform/upload/video/frame",
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+      },
+    });
+    const body = res.data;
+    const cntRemaining = body?.data?.myinfo?.staff_qualification?.cnt_remaining;
+    const tips = body?.data?.myinfo?.staff_qualification_v2?.tips?.cnt_remaining_tips;
+    // 从接口返回数据中提取职位选项
+    // 正确字段名: data.common_staff_conf.titles (字符串数组)
+    // 备用字段名: data.staff_activity_conf.titles / data.staff_conf.titles (对象数组)
+    let staffTitles: any[] = [];
+    const commonTitles = body?.data?.common_staff_conf?.titles;
+    if (Array.isArray(commonTitles) && commonTitles.length > 0) {
+      // common_staff_conf.titles 是字符串数组，直接用
+      staffTitles = commonTitles;
+    } else {
+      // 备用：staff_activity_conf.titles 或 staff_conf.titles 是对象数组，提取 name
+      const activityTitles = body?.data?.staff_activity_conf?.titles;
+      const confTitles = body?.data?.staff_conf?.titles;
+      const titlesArr = Array.isArray(activityTitles)
+        ? activityTitles
+        : Array.isArray(confTitles)
+          ? confTitles
+          : [];
+      if (titlesArr.length > 0 && typeof titlesArr[0] === "object") {
+        staffTitles = titlesArr.map((item: any) => item.name || item.translate_name || item);
+      }
+    }
+    const staffEnabled = body?.data?.myinfo?.staff_qualification_v2?.staff_auth;
+
+    return {
+      cnt_remaining: cntRemaining ?? -1,
+      tips: typeof tips === "string" ? tips : "",
+      staff_titles: staffTitles,
+      enabled: Boolean(staffEnabled),
+    };
+  } catch (e: any) {
+    log.error("获取联合投稿剩余次数失败", e?.message);
+    return { cnt_remaining: -1, tips: "", staff_titles: [], enabled: false };
+  }
+}
+
 export const biliApi = {
+  resolveShortURL,
+  getRoomIdFromURL,
   getArchives,
   checkTag,
   searchTopic,
@@ -1051,9 +1645,13 @@ export const biliApi = {
   addMedia,
   editMedia,
   getSeasonList,
+  getReserveList,
+  searchStaffUser,
+  getStaffRemaining,
   getArchiveDetail,
-  getPlatformPre,
-  getTypeDesc,
+  getSeriesInfo,
+  getSeriesVideos,
+  getSeasons,
   download,
   getSessionId,
   getPlatformArchiveDetail,
@@ -1063,7 +1661,11 @@ export const biliApi = {
   readUserList,
   migrateBiliUser,
   addUser,
+  addWebUser,
+  importUserCookie,
   updateAuth,
+  updateWebAuth,
+  updateTvAuth,
   getCookie,
   getBuvidConf,
   getRoomInfo,
@@ -1074,6 +1676,9 @@ export const biliApi = {
   editVideoPartName,
   queryVideoStatus,
   getPlayUrl,
+  getVideoSubtitles,
+  readUser,
+  writeUser,
 };
 
 export default biliApi;

@@ -9,6 +9,7 @@
       v-model="fileList"
       :sort="props.sort"
       :placeholder="props.inputPlaceholder"
+      :filename-clean="props.filenameClean"
     ></PartArea>
     <div v-else class="empty-area" :class="{ dragging: isOverDropZone }" @click="select">
       <div style="margin-bottom: 12px">
@@ -37,6 +38,7 @@ interface File {
   title: string;
   path: string;
   visible: boolean;
+  ext?: string;
 }
 
 const fileList = defineModel<File[]>({ required: true });
@@ -47,9 +49,11 @@ const props = withDefaults(
     inputPlaceholder?: string;
     areaPlaceholder?: string;
     extensions?: string[];
+    filenameClean?: boolean;
   }>(),
   {
     sort: true,
+    filenameClean: true,
     inputPlaceholder: "请输入",
     areaPlaceholder: "请选择视频文件",
     extensions: () => supportedVideoExtensions,
@@ -97,6 +101,7 @@ const select = async () => {
       title: window.path.parse(file).name,
       path: file,
       visible: false,
+      ext: window.path.parse(file).ext,
     }));
   fileList.value = fileList.value.concat(newFiles);
 };
@@ -114,11 +119,16 @@ function onDrop(files: globalThis.File[] | null) {
   if (window.isWeb) return;
 
   if (files) {
+    console.log("拖拽文件：", files);
     const filePaths = Array.from(files).map((file) => window.api.common.getPathForFile(file));
     const newFiles = filePaths
       .filter((file) => {
         // 过滤已存在的文件
         if (fileList.value.some((item) => item.path === file)) return false;
+        // 如果扩展名列表包含 "*"，则接受所有文件
+        if (props.extensions && Array.isArray(props.extensions) && props.extensions.includes("*")) {
+          return true;
+        }
         // 过滤不符合扩展名的文件
         const ext = window.path.extname(file).slice(1).toLowerCase();
         return props.extensions.some((allowedExt) => allowedExt.toLowerCase() === ext);
@@ -128,6 +138,7 @@ function onDrop(files: globalThis.File[] | null) {
         title: window.path.parse(file).name,
         path: file,
         visible: false,
+        ext: window.path.parse(file).ext,
       }));
     fileList.value = fileList.value.concat(newFiles);
   }

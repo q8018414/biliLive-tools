@@ -1,4 +1,3 @@
-import path from "node:path";
 import mitt from "mitt";
 import {
   defaultFromJSON,
@@ -10,7 +9,7 @@ import {
 } from "@bililive-tools/manager";
 
 import { getInfo, getStream, getLiveStatus, getStrictStream } from "./stream.js";
-import { ensureFolderExist } from "./utils.js";
+import { getRoomIdFromURL, isShortURL, resolveShortURL } from "./url.js";
 import DanmaClient from "./danma.js";
 
 import type {
@@ -18,6 +17,9 @@ import type {
   RecorderCreateOpts,
   RecorderProvider,
   RecordHandle,
+  VideoFileCreatedPayload,
+  FormatName,
+  Message,
 } from "@bililive-tools/manager";
 
 function createRecorder(opts: RecorderCreateOpts): Recorder {
@@ -30,12 +32,14 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
     ...mitt(),
     ...opts,
     cache: null as any,
+    appendTimeline: null as any,
 
     availableStreams: [],
     availableSources: [],
     state: "idle",
     qualityRetry: opts.qualityRetry ?? 0,
     useM3U8Proxy: opts.useM3U8Proxy ?? false,
+    customHost: opts.customHost,
     useServerTimestamp: opts.useServerTimestamp ?? true,
     m3u8ProxyUrl: opts.m3u8ProxyUrl,
     formatName: opts.formatName ?? "auto",
@@ -44,6 +48,26 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
 
     getChannelURL() {
       return `https://live.bilibili.com/${this.channelId}`;
+    },
+    async subscribeComments(listener: (message: Message) => void) {
+      // 外部订阅使用独立连接，不受录制开始、分段或停止的影响。
+      const client = new DanmaClient(Number(this.channelId), {
+        auth: this.auth,
+        uid: Number(this.uid) || 0,
+        useServerTimestamp: this.useServerTimestamp,
+      });
+      client.on("Message", listener);
+      const unsubscribe = () => {
+        client.off("Message", listener);
+        client.stop();
+      };
+      try {
+        await client.start();
+      } catch (error) {
+        unsubscribe();
+        throw error;
+      }
+      return unsubscribe;
     },
     checkLiveStatusAndRecord: utils.singleton(checkLiveStatusAndRecord),
 
@@ -58,18 +82,19 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
         ...info,
       };
     },
-    async getStream() {
+    async getStream(opts: { formatName?: FormatName } = {}) {
       const res = await getStream({
         channelId: this.channelId,
         quality: this.quality,
-        formatName: this.formatName,
+        formatName: opts.formatName || this.formatName,
         codecName: this.codecName,
+        cookie: this.auth,
+        strictQuality: false,
+        onlyAudio: this.onlyAudio,
+        customHost: this.customHost,
       });
       return res.currentStream;
     },
-    // batchLiveStatusCheck: async function (channels: string[]) {
-    //   const data = await getStatusInfoByUIDs([roomInit.uid]);
-    // },
   };
 
   const recorderWithSupportUpdatedEvent = new Proxy(recorder, {
@@ -115,9 +140,12 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       liveStartTime: new Date(),
       recordStartTime: new Date(),
     };
-    this.state = "idle";
+    this.emit("stateChange", { state: "idle" });
   } catch (error) {
-    this.state = "check-error";
+    this.emit("stateChange", {
+      state: "check-error",
+      msg: `检查失败，` + (error instanceof Error ? error.message : String(error)),
+    });
     throw error;
   }
 
@@ -132,9 +160,30 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   // 检查标题是否包含关键词，如果包含则不自动录制
   if (utils.checkTitleKeywordsBeforeRecord(this.liveInfo.title, this, isManualStart)) return null;
 
-  const liveInfo = await getInfo(this.channelId);
+  const liveInfo = await getInfo(this.channelId, { cookie: this.auth });
   const { owner, title, roomId, liveStartTime, recordStartTime } = liveInfo;
   this.liveInfo = liveInfo;
+
+  // 特殊直播间无法录制(付费/DRM 加密、大航海权限专属、密码房等)：识别后跳过并告知用户。
+  // - 付费直播流为 DRM(SAMPLE-AES + Widevine/FairPlay/com.bilidrm)加密，ffmpeg 无法解密；
+  // - 大航海/权限专属、密码房无观看权限时拿不到可用流。
+  // 如需强行尝试(例如后续接入其它录制方式)，可设置 recorder.recordCharge = true。
+  if (!liveInfo.canRecord && (this as any).recordCharge !== true) {
+    this.emit("DebugLog", {
+      type: "error",
+      text: `检测到${liveInfo.liveTypeDesc}(room ${roomId})，无法录制，已跳过：${title}`,
+    });
+    // 通知上层：检测到无法录制的特殊直播(供推送通知使用，由 manager 按场次去重)
+    this.emit("ChargeLive", { channelId: this.channelId });
+    // 持续状态标识：特殊直播已跳过。仅在状态变化时 emit，避免每个检查周期重复写时间线
+    if (this.state !== "charge-skipped") {
+      this.emit("stateChange", {
+        state: "charge-skipped",
+        msg: `${liveInfo.liveTypeDesc}，已跳过录制`,
+      });
+    }
+    return null;
+  }
 
   const qualityRetryLeft = (await this.cache.get("qualityRetryLeft")) ?? this.qualityRetry;
   const strictQuality = utils.shouldUseStrictQuality(
@@ -153,14 +202,18 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       formatName: this.formatName,
       codecName: this.codecName,
       onlyAudio: this.onlyAudio,
+      customHost: this.customHost,
     });
   } catch (err) {
     if (qualityRetryLeft > 0) await this.cache.set("qualityRetryLeft", qualityRetryLeft - 1);
-    this.state = "check-error";
+    this.emit("stateChange", {
+      state: "check-error",
+      msg: `检查失败，` + (err instanceof Error ? err.message : String(err)),
+    });
     throw err;
   }
 
-  this.state = "recording";
+  this.emit("stateChange", { state: "recording" });
   const {
     streamOptions,
     currentStream: stream,
@@ -172,9 +225,8 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   this.usedStream = stream.name;
   this.usedSource = stream.source;
   let url = stream.url;
-
   let intervalId: NodeJS.Timeout | null = null;
-  if (this.useM3U8Proxy && streamOptions.protocol_name === "http_hls") {
+  if (this.useM3U8Proxy && streamOptions.format_name === "ts") {
     url = `${this.m3u8ProxyUrl}?id=${this.id}&format=hls`;
     this.emit("DebugLog", {
       type: "common",
@@ -227,6 +279,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
           startTime: opts.startTime,
           liveStartTime: liveStartTime,
           recordStartTime,
+          extraMs: opts.extraMs,
         }),
       formatName: streamOptions.format_name as "flv" | "ts" | "fmp4",
       disableDanma: this.disableProvideCommentsWhenRecording,
@@ -235,6 +288,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       headers: {
         Referer: "https://live.bilibili.com/",
       },
+      proxy: this.proxy,
     },
     onEnd,
     async () => {
@@ -243,22 +297,12 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     },
   );
 
-  const savePath = getSavePath({
-    owner,
+  const handleVideoCreated = async ({
+    filename,
     title,
-    startTime: Date.now(),
-    liveStartTime: liveStartTime,
-    recordStartTime,
-  });
-
-  try {
-    ensureFolderExist(savePath);
-  } catch (err) {
-    this.state = "idle";
-    throw err;
-  }
-
-  const handleVideoCreated = async ({ filename, title, cover, rawFilename }) => {
+    cover,
+    rawFilename,
+  }: VideoFileCreatedPayload) => {
     this.emit("videoFileCreated", { filename, cover, rawFilename });
 
     if (title && this?.liveInfo) {
@@ -278,8 +322,8 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     });
   };
   downloader.on("videoFileCreated", handleVideoCreated);
-  downloader.on("videoFileCompleted", ({ filename }) => {
-    this.emit("videoFileCompleted", { filename });
+  downloader.on("videoFileCompleted", (data) => {
+    this.emit("videoFileCompleted", data);
   });
   downloader.on("DebugLog", (data) => {
     this.emit("DebugLog", data);
@@ -296,36 +340,100 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     uid: Number(this.uid) as number,
     useServerTimestamp: this.useServerTimestamp,
   });
-  if (!this.disableProvideCommentsWhenRecording) {
-    danmaClient.on("Message", (msg) => {
-      const extraDataController = downloader.getExtraDataController();
-      if (!extraDataController) return;
+  // 禁用弹幕且不需要监听标题时，才完全禁止连接弹幕服务器
+  const enableDanmaListen =
+    !this.disableProvideCommentsWhenRecording ||
+    utils.shouldCheckTitleKeywords(isManualStart, this.titleKeywords) ||
+    this.segmentOnTitleChange;
+  let currentTitle = title;
+  danmaClient.on("Message", (msg) => {
+    if (this.disableProvideCommentsWhenRecording) return;
+    const extraDataController = downloader.getExtraDataController();
+    if (!extraDataController) return;
 
-      if (msg.type === "super_chat" && this.saveSCDanma === false) return;
-      if ((msg.type === "give_gift" || msg.type === "guard") && this.saveGiftDanma === false)
+    if (msg.type === "super_chat" && this.saveSCDanma === false) return;
+    if ((msg.type === "give_gift" || msg.type === "guard") && this.saveGiftDanma === false) return;
+
+    this.emit("Message", msg);
+    extraDataController.addMessage(msg);
+  });
+  danmaClient.on("RoomInfoChange", (msg) => {
+    const title = msg?.body?.title?.trim() ?? "";
+    if (utils.shouldCheckTitleKeywords(isManualStart, this.titleKeywords)) {
+      const hasTitleKeyword = utils.hasBlockedTitleKeywords(title, this.titleKeywords);
+
+      if (hasTitleKeyword) {
+        this.emit("stateChange", {
+          state: "title-blocked",
+          msg: `停止录制，直播间标题 "${title}" 包含关键词 "${this.titleKeywords}"`,
+        });
+        this.emit("DebugLog", {
+          type: "common",
+          text: `检测到标题包含关键词，停止录制：直播间标题 "${title}" 包含关键词 "${this.titleKeywords}"`,
+        });
+
+        // 停止录制
+        this.recordHandle && this.recordHandle.stop("直播间标题包含关键词");
         return;
-
-      this.emit("Message", msg);
-      extraDataController.addMessage(msg);
-    });
-    danmaClient.on("onRoomInfoChange", (msg) => {
-      if (utils.shouldCheckTitleKeywords(isManualStart, this.titleKeywords)) {
-        const title = msg?.body?.title ?? "";
-        const hasTitleKeyword = utils.hasBlockedTitleKeywords(title, this.titleKeywords);
-
-        if (hasTitleKeyword) {
-          this.state = "title-blocked";
-          this.emit("DebugLog", {
-            type: "common",
-            text: `检测到标题包含关键词，停止录制：直播间标题 "${title}" 包含关键词 "${this.titleKeywords}"`,
-          });
-
-          // 停止录制
-          this.recordHandle && this.recordHandle.stop("直播间标题包含关键词");
-        }
       }
+    }
+
+    if (!this.segmentOnTitleChange || !title || title === currentTitle) return;
+
+    const previousTitle = currentTitle;
+    currentTitle = title;
+    if (this.liveInfo) {
+      this.liveInfo.title = title;
+    }
+
+    if (downloader.type !== "bililive") {
+      this.emit("DebugLog", {
+        type: "common",
+        text: `检测到标题由 "${previousTitle}" 变更为 "${title}"，中断录制以进行分段`,
+      });
+      this.appendTimeline({
+        text: `检测到标题由 "${previousTitle}" 变更为 "${title}"，中断录制以进行分段`,
+      });
+      this.recordHandle && this.recordHandle.stop("标题变更分段");
+      return;
+    }
+
+    this.emit("DebugLog", {
+      type: "common",
+      text: `检测到标题由 "${previousTitle}" 变更为 "${title}"，开始分段`,
     });
-    danmaClient.start();
+    this.appendTimeline({
+      text: `检测到标题由 "${previousTitle}" 变更为 "${title}"，开始分段`,
+    });
+    downloader.cut();
+  });
+  danmaClient.on("open", () => {
+    this.appendTimeline({
+      text: "弹幕连接已建立",
+    });
+  });
+  danmaClient.on("close", () => {
+    this.appendTimeline({
+      text: "弹幕连接已关闭",
+    });
+  });
+  danmaClient.on("reconnect", ({ retryCount, maxRetry }) => {
+    this.appendTimeline({
+      text: `弹幕连接已断开，正在尝试重连... (重试次数: ${retryCount}/${maxRetry})`,
+    });
+    this.emit("DebugLog", {
+      type: "common",
+      text: `弹幕连接已断开，正在尝试重连... (重试次数: ${retryCount}/${maxRetry})`,
+    });
+  });
+
+  if (enableDanmaListen) {
+    void danmaClient.start().catch((err) => {
+      this.emit("DebugLog", {
+        type: "error",
+        text: `弹幕连接失败，错误信息: ${String(err)}`,
+      });
+    });
   }
 
   const downloaderArgs = downloader.getArguments();
@@ -339,7 +447,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   const stop = utils.singleton<RecordHandle["stop"]>(async (reason?: string) => {
     if (!this.recordHandle) return;
 
-    this.state = "stopping-record";
+    this.emit("stateChange", { state: "stopping-record" });
     intervalId && clearInterval(intervalId);
 
     try {
@@ -357,7 +465,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     this.emit("RecordStop", { recordHandle: this.recordHandle, reason });
     this.recordHandle = undefined;
     this.liveInfo = undefined;
-    this.state = "idle";
+    this.emit("stateChange", { state: "idle" });
     this.cache.set("qualityRetryLeft", this.qualityRetry);
   });
 
@@ -368,7 +476,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     recorderType: downloader.type,
     url: stream.url,
     downloaderArgs,
-    savePath: savePath,
+    savePath: downloader.videoFilePath,
     stop,
     cut,
   };
@@ -383,13 +491,15 @@ export const provider: RecorderProvider<Record<string, unknown>> = {
   siteURL: "https://live.bilibili.com/",
 
   matchURL(channelURL) {
-    return /https?:\/\/(?:.*?\.)?bilibili.com\//.test(channelURL);
+    return isShortURL(channelURL) || !!getRoomIdFromURL(channelURL);
   },
 
   async resolveChannelInfoFromURL(channelURL) {
     if (!this.matchURL(channelURL)) return null;
 
-    const id = path.basename(new URL(channelURL).pathname);
+    const id = getRoomIdFromURL(await resolveShortURL(channelURL));
+    if (!id) throw new Error("请输入正确的 B 站直播间链接");
+
     const info = await getInfo(id);
 
     return {

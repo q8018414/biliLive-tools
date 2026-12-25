@@ -1,8 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
-import { finished } from "node:stream/promises";
+import { pipeline } from "node:stream/promises";
 import { DebouncedFunc, throttle, range } from "lodash-es";
 import filenamify from "filenamify";
 
@@ -148,13 +147,21 @@ export function formatDate(date: Date, format: string): string {
     HH: date.getHours().toString().padStart(2, "0"),
     mm: date.getMinutes().toString().padStart(2, "0"),
     ss: date.getSeconds().toString().padStart(2, "0"),
+    SSS: date.getMilliseconds().toString().padStart(3, "0"),
   };
 
-  return format.replace(/yyyy|MM|dd|HH|mm|ss/g, (matched) => map[matched]);
+  return format.replace(/yyyy|MM|dd|HH|mm|ss|SSS/g, (matched) => map[matched]);
 }
 
 export function removeSystemReservedChars(str: string) {
   return filenamify(str, { replacement: "_" });
+}
+
+/**
+ * 替换四字节 Unicode 字符（如部分 emoji 表情）为指定字符。
+ */
+export function replaceFourByteUnicode(value: unknown, replacement: string = "_"): string {
+  return String(value ?? "").replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, replacement);
 }
 
 export function isFfmpegStartSegment(line: string) {
@@ -219,7 +226,7 @@ export const formatTemplate = function template(string: string, ...args: any[]) 
  * "receive invalid aac stream": ADTS无法被解析的flv流
  * "invalid stream": 一段时间内帧数不变
  */
-export function createInvalidStreamChecker(
+export function createFFmpegInvalidStreamChecker(
   count: number = 15,
 ): (ffmpegLogLine: string) => [boolean, string] {
   let prevFrame = 0;
@@ -304,9 +311,12 @@ export async function downloadImage(imageUrl: string, savePath: string) {
   if (!res.body) {
     throw new Error("No body in response");
   }
-  const fileStream = fs.createWriteStream(savePath, { flags: "wx" });
-  // @ts-ignore
-  await finished(Readable.fromWeb(res.body).pipe(fileStream));
+  const file = fs.createWriteStream(savePath, { flags: "wx" });
+  try {
+    await pipeline(res.body, file);
+  } finally {
+    await new Promise<void>((resolve) => file.close(() => resolve()));
+  }
 }
 
 const md5 = (str: string) => {
@@ -570,10 +580,13 @@ export async function checkTitleKeywordsWhileRecording(
 
   // 检查标题是否包含关键词
   if (hasBlockedTitleKeywords(title, recorder.titleKeywords)) {
-    recorder.state = "title-blocked";
+    recorder.emit("stateChange", {
+      state: "title-blocked",
+      msg: `停止录制，直播间标题 "${title}" 包含关键词 "${recorder.titleKeywords}"`,
+    });
     recorder.emit("DebugLog", {
       type: "common",
-      text: `检测到标题包含关键词，停止录制：直播间标题 "${title}" 包含关键词 "${recorder.titleKeywords}"`,
+      text: `停止录制，直播间标题 "${title}" 包含关键词 "${recorder.titleKeywords}"`,
     });
 
     // 停止录制
@@ -603,10 +616,9 @@ export function checkTitleKeywordsBeforeRecord(
   }
 
   if (hasBlockedTitleKeywords(title, recorder.titleKeywords)) {
-    recorder.state = "title-blocked";
-    recorder.emit("DebugLog", {
-      type: "common",
-      text: `跳过录制：直播间标题 "${title}" 包含关键词 "${recorder.titleKeywords}"`,
+    recorder.emit("stateChange", {
+      state: "title-blocked",
+      msg: `跳过录制，直播间标题 "${title}" 包含关键词 "${recorder.titleKeywords}"`,
     });
     return true;
   }
@@ -625,7 +637,8 @@ export default {
   assertObjectType,
   asyncThrottle,
   isFfmpegStartSegment,
-  createInvalidStreamChecker,
+  replaceFourByteUnicode,
+  createFFmpegInvalidStreamChecker,
   createTimeoutChecker,
   downloadImage,
   md5,

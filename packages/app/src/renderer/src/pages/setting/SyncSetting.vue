@@ -14,7 +14,7 @@
       </p>
     </div>
 
-    <n-form label-placement="left" :label-width="145">
+    <n-form label-placement="left" :label-width="labelWidth">
       <n-tabs type="segment" style="margin-top: 10px" class="tabs">
         <n-tab-pane class="tab-pane" name="syncConfig" tab="同步器" display-directive="show:lazy">
           <div class="sync-config-list">
@@ -34,6 +34,9 @@
               </template>
               <n-space vertical>
                 <n-text>同步源: {{ getSyncSourceLabel(item.syncSource) }}</n-text>
+                <n-text v-if="item.syncSource === 'aliyunpan'">
+                  上传位置: {{ getAliyunpanDriveTypeLabel(item.aliyunpanDriveType) }}
+                </n-text>
                 <n-text>目录结构: {{ item.folderStructure }}</n-text>
                 <n-text>文件类型: {{ getTargetFilesLabel(item.targetFiles) }}</n-text>
               </n-space>
@@ -48,12 +51,7 @@
             </n-card>
           </div>
         </n-tab-pane>
-        <n-tab-pane
-          class="tab-pane"
-          name="BaiduPCS"
-          tab="百度网盘(BaiduPCS-GO)"
-          display-directive="show:lazy"
-        >
+        <n-tab-pane class="tab-pane" name="BaiduPCS" tab="百度网盘" display-directive="show:lazy">
           <n-form-item>
             <template #label> 项目地址 </template>
             <a href="https://github.com/qjfoidnh/BaiduPCS-Go" class="external" target="_blank"
@@ -94,12 +92,7 @@
             </n-icon>
           </n-form-item>
         </n-tab-pane>
-        <n-tab-pane
-          class="tab-pane"
-          name="aliyunpan"
-          tab="阿里云盘(aliyunpan)"
-          display-directive="show:lazy"
-        >
+        <n-tab-pane class="tab-pane" name="aliyunpan" tab="阿里云盘" display-directive="show:lazy">
           <n-form-item>
             <template #label> 项目地址 </template>
             <a href="https://github.com/tickstep/aliyunpan" class="external" target="_blank"
@@ -185,6 +178,7 @@
                 align-items: center;
                 width: 100%;
               "
+              class="pan123-header"
             >
               <a
                 href="https://github.com/renmu123/123pan-uploader"
@@ -212,6 +206,43 @@
             </template>
             <n-input-number v-model:value="config.sync.pan123.limitRate" min="0" step="1024">
               <template #suffix>KB</template>
+            </n-input-number>
+          </n-form-item>
+        </n-tab-pane>
+        <n-tab-pane class="tab-pane" name="quark" tab="夸克网盘" display-directive="show:lazy">
+          <n-form-item label="授权状态">
+            <n-text>{{ config.sync.quark.auth.accessToken ? "已授权" : "未授权" }}</n-text>
+
+            <n-space style="margin-left: auto">
+              <n-button type="primary" :loading="quarkAuthPending" @click="quarkClientLogin">
+                浏览器授权
+              </n-button>
+              <n-button type="warning" @click="loginCheck('quark')">登录检查</n-button>
+              <n-button type="info" @click="uploadCheck('quark')">上传测试</n-button>
+            </n-space>
+          </n-form-item>
+          <n-form-item v-if="quarkAuthUrl" label="授权链接">
+            <a :href="quarkAuthUrl" target="_blank" rel="noopener noreferrer">打开夸克授权页面</a>
+          </n-form-item>
+          <n-form-item label="分片并发数">
+            <n-input-number
+              v-model:value="config.sync.quark.concurrency"
+              :min="1"
+              :max="10"
+              :precision="0"
+            />
+          </n-form-item>
+          <n-form-item>
+            <template #label>
+              <Tip text="限速" tip="0 为不限速。单个上传任务的总限速，所有并发分片分摊额度。" />
+            </template>
+            <n-input-number
+              v-model:value="config.sync.quark.limitRate"
+              :min="0"
+              :step="1024"
+              :precision="0"
+            >
+              <template #suffix>KB/s</template>
             </n-input-number>
           </n-form-item>
         </n-tab-pane>
@@ -292,7 +323,7 @@
         <template #header>
           <n-text>{{ editingConfigIndex === null ? "添加" : "编辑" }}同步配置</n-text>
         </template>
-        <n-form label-placement="left" :label-width="100">
+        <n-form label-placement="left" :label-width="modalLabelWidth">
           <n-form-item label="配置名称">
             <n-input v-model:value="editingConfig.name" placeholder="请输入配置名称" />
           </n-form-item>
@@ -304,6 +335,7 @@
                 { label: '阿里云盘', value: 'aliyunpan' },
                 { label: 'alist', value: 'alist' },
                 { label: '123网盘', value: 'pan123' },
+                { label: '夸克网盘', value: 'quark' },
                 { label: '本地复制', value: 'copy' },
               ]"
             />
@@ -312,7 +344,7 @@
             <template #label>
               <Tip
                 text="目录结构"
-                tip="如果是本地复制，请带上文件夹路径<br/>支持以下占位符：<br/>软件平台：{{software}}<br/>平台：{{platform}}<br/>主播名：{{user}}<br/>日期：{{now}}<br/>年：{{yyyy}}<br/>月：{{MM}}<br/>日：{{dd}}"
+                tip="如果是本地复制，请带上文件夹路径<br/>支持以下占位符：<br/>软件平台：{{software}}<br/>平台：{{platform}}<br/>主播名：{{user}}<br/>日期：{{now}}<br/>年：{{yyyy}}<br/>月：{{MM}}<br/>日：{{dd}}<br/>时：{{HH}}<br/>分：{{mm}}<br/>秒：{{ss}}"
               >
               </Tip>
             </template>
@@ -327,6 +359,15 @@
                 <n-checkbox value="cover">封面图片</n-checkbox>
               </n-space>
             </n-checkbox-group>
+          </n-form-item>
+          <n-form-item v-if="editingConfig.syncSource === 'aliyunpan'" label="上传位置">
+            <n-select
+              v-model:value="editingConfig.aliyunpanDriveType"
+              :options="[
+                { label: '备份盘', value: 'backup' },
+                { label: '资源库', value: 'resource' },
+              ]"
+            />
           </n-form-item>
           <n-form-item v-if="editingConfig.syncSource === 'alist'">
             <template #label>
@@ -381,13 +422,14 @@
 
 <script setup lang="ts">
 import { FolderOpenOutline, Add } from "@vicons/ionicons5";
+import { useBreakpoints } from "@renderer/hooks";
 import { showFileDialog } from "@renderer/utils/fileSystem";
 import { uuid, sha256 } from "@renderer/utils";
 
 import { syncApi } from "@renderer/apis";
 import { useConfirm } from "@renderer/hooks";
 
-import type { AppConfig, SyncType, SyncConfig } from "@biliLive-tools/types";
+import type { AppConfig, SyncType, SyncConfig, AliyunPanDriveType } from "@biliLive-tools/types";
 
 const config = defineModel<AppConfig>("data", {
   default: () => ({
@@ -397,6 +439,13 @@ const config = defineModel<AppConfig>("data", {
       syncConfigs: [],
     },
   }),
+});
+const { isMobile } = useBreakpoints();
+const labelWidth = computed(() => {
+  return isMobile.value ? "90px" : "145px";
+});
+const modalLabelWidth = computed(() => {
+  return isMobile.value ? "90px" : "100px";
 });
 
 const isWeb = computed(() => window.isWeb);
@@ -532,6 +581,10 @@ const loginCheck = async (type: SyncType) => {
       clientId: config.value.sync.pan123.clientId,
       type: "pan123",
     });
+  } else if (type === "quark") {
+    const result = await syncApi.quarkCheck(config.value.sync.quark.auth);
+    status = result.valid;
+    if (result.auth) config.value.sync.quark.auth = result.auth;
   } else {
     throw new Error("登录类型错误");
   }
@@ -565,6 +618,11 @@ const uploadCheck = async (type: SyncType) => {
   } else if (type === "pan123") {
     if (!config.value.sync.pan123.clientId || !config.value.sync.pan123.clientSecret) {
       notice.error("请先输入clientId和clientSecret");
+      return;
+    }
+  } else if (type === "quark") {
+    if (!config.value.sync.quark.auth.accessToken) {
+      notice.error("请先授权夸克网盘");
       return;
     }
   } else {
@@ -601,6 +659,14 @@ const confirmUploadCheck = async () => {
       remoteFolder: uploadPath.value,
       type,
     });
+  } else if (type === "quark") {
+    await syncApi.syncTestUpload({
+      auth: config.value.sync.quark.auth,
+      concurrency: config.value.sync.quark.concurrency,
+      limitRate: config.value.sync.quark.limitRate,
+      remoteFolder: uploadPath.value,
+      type,
+    });
   } else {
     throw new Error("上传类型错误");
   }
@@ -614,6 +680,38 @@ const baiduPCSClientClogin = async () => {
   cookies.value = cookie;
 };
 
+const quarkAuthUrl = ref("");
+const quarkAuthPending = ref(false);
+const quarkClientLogin = async () => {
+  if (quarkAuthPending.value) return;
+  const tab = isWeb.value ? window.open("about:blank", "_blank") : null;
+  quarkAuthUrl.value = "";
+  quarkAuthPending.value = true;
+  try {
+    const session = await syncApi.quarkAuthStart();
+    quarkAuthUrl.value = session.url;
+    if (tab) tab.location.replace(session.url);
+    else if (!isWeb.value) await window.api.openExternal(session.url);
+    notice.info("请在浏览器中完成夸克网盘授权");
+    for (let attempt = 0; attempt < 60; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const result = await syncApi.quarkAuthPoll(session.pageCode, session.clientDeviceId);
+      if (result.auth) {
+        config.value.sync.quark.auth = result.auth;
+        quarkAuthUrl.value = "";
+        notice.success("夸克网盘授权成功");
+        return;
+      }
+    }
+    notice.error("夸克网盘授权超时，请重试");
+  } catch (error) {
+    if (tab && !quarkAuthUrl.value) tab.close();
+    notice.error(`夸克网盘授权失败：${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    quarkAuthPending.value = false;
+  }
+};
+
 // 同步配置相关
 const editingConfigIndex = ref<number | null>(null);
 const editingConfig = ref<SyncConfig>({
@@ -622,6 +720,7 @@ const editingConfig = ref<SyncConfig>({
   syncSource: "baiduPCS",
   folderStructure: "/录播/{{user}}/{{yyyy}}-{{MM}}",
   targetFiles: [],
+  aliyunpanDriveType: "backup",
   stringFilters: [],
 });
 
@@ -632,8 +731,17 @@ const getSyncSourceLabel = (value: string) => {
     baiduPCS: "百度网盘",
     aliyunpan: "阿里云盘",
     alist: "alist",
+    quark: "夸克网盘",
   };
   return options[value] || value;
+};
+
+const getAliyunpanDriveTypeLabel = (value?: AliyunPanDriveType) => {
+  const options = {
+    backup: "备份盘",
+    resource: "资源库",
+  };
+  return options[value || "backup"];
 };
 
 const getTargetFilesLabel = (values: string[]) => {
@@ -654,6 +762,7 @@ const addSyncConfig = () => {
     syncSource: "baiduPCS",
     folderStructure: "/录播/{{user}}/{{yyyy}}-{{MM}}",
     targetFiles: [],
+    aliyunpanDriveType: "backup",
     stringFilters: [],
   };
   syncConfigModalVisible.value = true;
@@ -668,6 +777,7 @@ const editSyncConfig = (index: number) => {
     syncSource: originalConfig.syncSource,
     folderStructure: originalConfig.folderStructure,
     targetFiles: [...originalConfig.targetFiles],
+    aliyunpanDriveType: originalConfig.aliyunpanDriveType || "backup",
     stringFilters: [...(originalConfig.stringFilters || [])],
   };
   syncConfigModalVisible.value = true;
@@ -692,7 +802,7 @@ const deleteSyncConfig = async (index: number) => {
     return;
   }
 
-  const status = await confirm.warning({
+  const [status] = await confirm.warning({
     content: `确定要删除同步配置？`,
   });
   if (!status) return;
@@ -765,6 +875,12 @@ const saveSyncConfig = () => {
   }
   &:hover {
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  }
+}
+
+@media (max-width: 750px) {
+  .pan123-header {
+    flex-wrap: wrap;
   }
 }
 </style>

@@ -125,9 +125,6 @@
         <n-form-item title="只支持部分屏蔽弹幕">
           <n-checkbox v-model:checked="config.saveblocked"> 保存屏蔽弹幕 </n-checkbox>
         </n-form-item>
-        <!-- <n-form-item v-if="isAdvancedMode" label="时间轴偏移量" path="density">
-              <n-input-number v-model:value.number="config.density" class="input-number" />&nbsp;秒
-            </n-form-item> -->
         <div>
           <n-form-item
             v-if="isAdvancedMode"
@@ -276,7 +273,7 @@
             <n-input-number
               v-model:value.number="config.msgboxpos[1]"
               class="input-number"
-              title="Y轴，负值向上"
+              title="Y轴"
               :step="10"
             />
           </n-form-item>
@@ -313,7 +310,7 @@
 
     <div class="card">
       <h2>其他</h2>
-      <n-form-item style="width: 100%">
+      <n-form-item style="width: 100%" label-placement="top" label-align="left">
         <template #label>
           <Tip
             text="屏蔽规则"
@@ -349,17 +346,17 @@
         />
       </n-form-item>
 
-      <n-form-item style="width: 100%">
+      <n-form-item style="width: 100%" label-placement="top" label-align="left">
         <template #label>
           <Tip
-            text="自定义过滤函数"
-            tip="此功能为biliLive-tools的原生实现，非danmakufactory实现，具体使用见文档"
+            text="自定义函数"
+            tip="此功能为biliLive-tools的原生实现，非danmakufactory实现；支持 custom、filter、transform，具体使用见文档"
           ></Tip>
         </template>
         <n-input
           v-model:value="config.filterFunction"
           type="textarea"
-          placeholder="使用自定义函数来实现匹配"
+          placeholder="在同一个输入框中编写 custom、filter、transform，自定义参数、筛选弹幕，或通过返回对象的 type 重新分配消息类型"
           style="width: 100%"
           :input-props="{ spellcheck: 'false' }"
         />

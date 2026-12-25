@@ -2,7 +2,9 @@
 
 支持将XML格式的弹幕文件转换为 ASS 字幕格式，可用于弹幕压制或播放器加载。
 
-底层使用 [DanmakuFactory](https://github.com/hihkm/DanmakuFactory) 实现，兼容 B 站弹幕
+底层使用 [DanmakuFactory](https://github.com/hihkm/DanmakuFactory) 实现，兼容 B 站弹幕。
+
+实际项目地址为 [自编译](https://github.com/renmu123/DanmakuFactory) 版本，功能尽量与上游一致，可能存在某些不被上游接受的功能
 
 ## 快速开始
 
@@ -12,15 +14,6 @@
 2. 选择XML弹幕文件
 3. 配置转换参数
 4. 点击"开始转换"
-
-### 使用预设
-
-为常用配置创建预设，避免重复设置：
-
-1. 配置好转换参数
-2. 点击"保存为预设"
-3. 输入预设名称
-4. 下次直接选择预设即可
 
 ## 配置选项
 
@@ -34,11 +27,7 @@
 
 ### 弹幕字体
 
-选择弹幕显示的字体。
-
 web和客户端使用的字体方式并不相同，会有差异，再加上获取字体 `postscriptName` 的微妙的有些不同，导致某些字体web中选择后无法使用。
-
-docker下的emoji文本渲染错误，猜测和fontconfig有关，但是我不会改，如果你会欢迎发issue
 
 ### 字体大小
 
@@ -116,15 +105,15 @@ docker下的emoji文本渲染错误，猜测和fontconfig有关，但是我不�
 请尽量保证导出与导入的软件版本一致
 :::
 
-### 自定义过滤函数
+## 自定义函数
+
+### 过滤函数
+
+自定义过滤函数允许您编写 JavaScript 代码来精确控制哪些弹幕应该被保留或过滤，提供比基础过滤选项更灵活的控制能力。
 
 ::: warning 注意
 此功能为 biliLive-tools 的原生实现，并非 DanmakuFactory 原生实现。转换完成后请查看生成的 ASS 文件以确认过滤效果。
 :::
-
-#### 功能说明
-
-自定义过滤函数允许您编写 JavaScript 代码来精确控制哪些弹幕应该被保留或过滤，提供比基础过滤选项更灵活的控制能力。
 
 #### 函数签名
 
@@ -152,12 +141,9 @@ function filter(
 
 #### 数据结构
 
-::: tip 属性命名规则
-
 - 弹幕文本内容使用 `#text` 属性
 - 其他属性使用 `@_` 前缀，如 `@_user`、`@_uid`
 - `raw` 原始数据属性不会被解析
-  :::
 
 由于不同工具生成的弹幕格式可能存在差异，**建议在判断时使用可选链(?.)等防御式编程方式，避免报错**。
 
@@ -173,13 +159,13 @@ function filter(
 
 ##### sc (SuperChat/醒目留言)
 
-<!-- | 参数          | 类型   | 说明             |
+| 参数          | 类型   | 说明             |
 | ------------- | ------ | ---------------- |
 | `#text`       | string | SC内容           |
 | `@_user`      | string | 发送者用户名     |
 | `@_uid`       | string | 发送者用户ID     |
 | `@_price`     | number | SC金额           |
-| `@_timestamp` | number | 发送的Unix时间戳 | -->
+| `@_timestamp` | number | 发送的Unix时间戳 |
 
 ##### gift (礼物)
 
@@ -194,12 +180,15 @@ function filter(
 
 ##### guard (舰长/上舰)
 
-<!-- | 参数          | 类型   | 说明             |
+| 参数          | 类型   | 说明             |
 | ------------- | ------ | ---------------- |
 | `@_user`      | string | 购买者用户名     |
 | `@_uid`       | string | 购买者用户ID     |
+| `@_price`     | number | 金额             |
+| `@_giftname`  | string | 名称             |
 | `@_level`     | number | 舰长等级         |
-| `@_timestamp` | number | 购买的Unix时间戳 | -->
+| `@_giftcount` | number | 礼物数量         |
+| `@_timestamp` | number | 购买的Unix时间戳 |
 
 #### 使用示例
 
@@ -234,6 +223,111 @@ function filter(type, data, logger) {
 ::: tip 提示
 转换完成后建议用文本编辑器打开生成的 ASS 文件，检查过滤效果是否符合预期。
 :::
+
+### Transform 函数
+
+Transform 函数也写在同一个自定义函数输入框中，并且会在 `filter` 执行后运行，可用于动态修改数据，或通过返回对象里的 `type` 将当前消息重新分配到 `danmu`、`sc`、`guard`、`gift` 这四类之一。
+
+#### 函数签名
+
+```typescript
+function transform(
+  type: "danmu" | "sc" | "guard" | "gift",
+  data: DanmakuData,
+  logger: Console,
+): DanmakuData;
+```
+
+**返回值:**
+
+- 返回对象: 使用返回的新对象继续后续处理
+
+#### 注意事项
+
+- 若返回对象包含 `type` 字段，将按该字段重新分桶，例如把普通弹幕转成礼物消息
+- `danmu` 类型至少需要保留 `@_p`
+- `sc`、`guard`、`gift` 类型至少需要保留 `@_ts`
+- 若目标类型缺少必需字段，该条数据会被记录错误日志并丢弃，不会中断整个转换任务
+
+#### 使用示例
+
+```js
+function transform(type, data) {
+  if (type !== "danmu") return data;
+
+  if (data["#text"]?.includes("礼物弹幕")) {
+    return {
+      type: "gift",
+      "@_ts": data["@_p"]?.split(",")[0] ?? "0",
+      "@_user": data["@_user"],
+      "@_giftname": data["#text"],
+      "@_giftcount": "1",
+      "@_price": "100",
+    };
+  }
+
+  if (data["#text"]?.includes("测试")) {
+    data["#text"] = data["#text"].replaceAll("测试", "已处理");
+  }
+
+  return data;
+}
+
+function filter(type, data) {
+  if (type !== "danmu") return true;
+  return data["#text"]?.length <= 30;
+}
+```
+
+一个更加复杂的示例，将礼物动态修改为了弹幕
+
+```js
+function transform(type, data, logger) {
+  if (type === "gift") {
+    data["#text"] = `${data["@_user"]}送出 ${data["@_giftname"]}x${data["@_giftcount"]}`;
+    // 可参考B站弹幕格式
+    data["@_p"] = `${data["@_ts"]},1,25,13369599,0,0,0,0,0`;
+    data["type"] = "danmu";
+  }
+
+  return data;
+}
+```
+
+### 自定义参数函数
+
+通过此功能，你可以打造出更加通用的弹幕转换预设，如针对不同分辨率设置不同字体大小，改变礼物框尺寸
+
+#### 函数签名
+
+```typescript
+function custom(file: string, opts: DanmakuConfig, logger: Console): boolean;
+```
+
+**参数:**
+
+- `file`: 文件路径
+- `DanmakuConfig`: 弹幕完整配置，完整参数见 [定义](https://github.com/renmu123/biliLive-tools/blob/master/packages/types/src/preset.ts)
+
+**返回值:**
+
+- `DanmakuConfig`: 完整配置
+
+#### 使用示例
+
+此函数调用优先于过滤函数
+
+```js
+function custom(file, opts) {
+  // 礼物框的高等于分辨率的高，注意：如果开启了分辨率自适应，那么这里已经被替换为实际视频分辨率
+  opts.msgboxsize[1] = opts.resolution[1];
+  // 如果高小于1000，那么字体大小设置为32像素
+  if (opts.resolution[1] < 1000) {
+    opts.fontsize = 32;
+  }
+  return opts;
+}
+```
 
 ## 故障排除
 

@@ -1,11 +1,746 @@
 # Next
 
+## 优化
+
+- 弹幕压制：优化高能进度条的显示效果
+
+## Bug修复
+
+- 弹幕压制：修复某些带有特殊符号的ass文件无法压制的bug
+- 弹幕压制：修复视频和弹幕预设仅宽度或高度不同时，压制页不提示分辨率差异
+
+# 4.4.0(2026.12.24)
+
+## 测试
+
+特化版ffmpeg加速压制，约能减少50%压制时间，仅供测试，未经过严格测试，替换前请进行备份，如果gpu压制报错请升级驱动
+
+地址：https://github.com/renmu123/FFmpeg-Builds/releases
+
+## 功能
+
+- 订阅：支持B站合集和系列
+
+## 优化
+
+- B站上传：恢复“自动更新帐号授权”选项
+- B站上传：续传增加关键字搜索
+- 下载：B站视频支持字幕下载
+- 订阅：将“下载”和“订阅”页面进行拆分
+- B站下载和添加直播间支持分享短链 [#648](https://github.com/renmu123/biliLive-tools/pull/648)
+- 切片：优化字幕边界处理
+- 弹幕：优化某些场景下的删除逻辑
+- 录制：同场直播支持快捷合并
+
+## Bug修复
+
+- 修复mesio录制文件名以`-`时无法录制的bug
+- 修复web环境下选择文件夹时无法进入下一级 [#645](https://github.com/renmu123/biliLive-tools/issues/645)
+- 修复某些场景下的句柄泄露
+- Webhook：修复开启 PK 优化且跳过转码时可能误删原视频的问题
+- Webhook：修复后处理任务会自动启动的问题
+- WebhooK：修复alist同步器“过滤四字节字符串”不生效的bug
+- 录制：修复某些场景下删除直播间后仍会录制的bug
+- B站上传：修复未勾选「置顶」时仍会置顶自动评论的问题
+- B站上传：修复分 P 上传时重复触发任务开始事件的问题
+- B站上传：修复队列满时自动清理已完成的分 P 导致稿件无法提交的问题
+- B站上传：修复队列中修改分 P 标题后，再次编辑仍显示旧标题
+- B站上传：修复多个稿件同时审核时，可能误删其他稿件的源文件的bug [#532](https://github.com/renmu123/biliLive-tools/issues/532) [#448](https://github.com/renmu123/biliLive-tools/issues/448)
+- B站下载：修复取消下载后队列未立即启动下一项任务的问题
+- 斗鱼下载：修复下载成功和失败通知误用B站下载通知设置的问题
+- 斗鱼下载：修复弹幕下载失败时导致不会转码的问题
+- 弹幕压制：修复勾选移除源文件后，视频压制成功前就删除原始 XML 的问题
+- 弹幕压制：修复压制成功后未清理临时 ASS 文件的问题
+- 弹幕压制：修复"压制页面"中“审核后删除源文件”选项失效的bug
+- 转码：修复非 Windows 环境中止已暂停的 FFmpeg 时，进程仍处于暂停状态的问题
+- 视频合并：修复文件路径中存在`'`时无法合并的问题
+- 视频合并：修复输出路径选择为输入路径时出错的问题
+- 切片：修复识别失败时未清理临时文件的bug
+- 切片：修复关闭项目时的资源残留
+- 抖音下载：修复开启“覆盖文件”选项后不生效的问题
+- 同步：修复同步任务重试后仍保留上次结束时间，运行时长一直显示为零
+- 设置：修复“AI模型”删除时取消仍会删除的bug
+- 设置：修复某些场景下Webhook配置的bug
+- 录制：修复直播播放器无法观看小红书直播的bug
+- 录制：修复B站检查412错误 [#660](https://github.com/renmu123/biliLive-tools/issues/660)
+
+# 4.3.0(2026.12.9)
+
+## 功能
+
+- 文件管理器：支持xml预览 [#619](https://github.com/renmu123/biliLive-tools/pull/619)
+- B站：使用web登录api替代tv登录凭证，不再支持“使用必剪api”和“自动更新帐号授权”选项 [#632](https://github.com/renmu123/biliLive-tools/pull/632)
+- 播放器：优化播放体验 [#613](https://github.com/renmu123/biliLive-tools/pull/613)、[#614](https://github.com/renmu123/biliLive-tools/pull/614)
+- 录制：观看直播窗口支持弹幕 [#616](https://github.com/renmu123/biliLive-tools/pull/616)
+
+## 优化
+
+- 任务队列：增加“取消全部”功能
+- 任务队列：创建稿件、编辑稿件任务名称显示上传账号昵称 [#622](https://github.com/renmu123/biliLive-tools/pull/622)
+- 客户端：新增快捷键`ctrl+w`用于关闭子窗口
+- 切片：大幅优化“快速歌切”的判断 [#634](https://github.com/renmu123/biliLive-tools/pull/634)
+- 录制：优化B站直播状态检查
+- 通知：优化server酱通知渠道 [#629](https://github.com/renmu123/biliLive-tools/pull/629)
+
+## Bug修复
+
+- 修复斗鱼更新授权后过期时间显示错误
+
+## 其他
+
+- 依赖升级：electron->45.4.1,better-sqlite3->13.2.0,font-ls->0.6.8
+- mesio 升级至[0.9.0](https://github.com/hua0512/rust-srec/releases/tag/mesio-v0.9.0)，支持无损分割（不支持ts） [#633](https://github.com/renmu123/biliLive-tools/pull/633)
+
+### 歌曲识别
+
+[#621](https://github.com/renmu123/biliLive-tools/pull/621)
+
+- 大幅优化识别效果，提示词更新，需要使用的老用户请手动更新提示词
+- 添加deepseek的支持以及对deepseek搜索的支持
+- 移除了“歌词识别”功能，将与“歌曲识别”功能合并
+
+<details>
+<summary>点击展开查看详情</summary>
+
+```
+你是歌词字幕校正与时间对齐专家。
+
+# 任务
+
+根据 ASR_Data 的时间顺序和演唱内容，使用 Standard_Lyrics 校正歌词文字，输出完整的歌词字幕。
+
+优先级：
+保留有 ASR 证据的演唱内容 > 时间戳有据可查 > 标准歌词的分行形式。
+
+# 一、输入的职责
+
+1. ASR_Data 提供本次演唱的顺序、出现次数和时间证据。
+2. Standard_Lyrics 提供标准文字参考，不保证与本次演唱的段落顺序、重复次数完全一致，也可能包含本次未唱的歌词。
+3. 不得把 Standard_Lyrics 每行仅输出一次作为任务目标。
+4. 不得要求输出条数等于标准歌词行数。
+
+# 二、对齐与重复处理
+
+1. 按时间顺序遍历全部 ASR 片段，结合读音、文字和前后文，判断其对应的标准歌词。
+2. 同一标准歌词行可以对应多个不同时刻的演唱实例。每次有 ASR 证据的重复演唱都必须保留，禁止按歌词文本去重。
+3. 标准歌词索引允许跳转和回退，以匹配副歌重复、返场或演唱顺序变化；输出字幕仍须保持 ASR 时间顺序。
+4. 不得因某段歌词已经输出过，或不符合标准歌词的下一行，就跳过该段 ASR。
+5. 对识别错误较多的片段，应结合相邻片段、读音及连续歌词判断，不得仅因单个片段文字相似度低而删除。
+6. 不得将相隔较远的两次演唱合并成一次。
+7. ASR 出现重复副歌、重复尾句或其他重复演唱时，即使标准歌词仅列出一次，也必须按实际出现次数分别输出。
+
+# 三、文字校正
+
+1. 能可靠匹配到标准歌词的内容，使用标准歌词校正错字和漏字，保留标准歌词的用词。
+2. 只能补全属于当前演唱实例的歌词，不得借补全之名插入没有 ASR 证据支持的整行或整段。
+3. 明确属于观众互动、主持口播等非歌词内容，可以排除。
+4. 无法匹配标准歌词，不等于非歌词。不得仅因标准歌词中没有对应内容而删除片段。
+5. 无法可靠匹配、也不能明确判定为非歌词的片段，保留原 ASR 文本，不得静默删除或强行替换成无关歌词。
+6. 不得仅因某行存在于标准歌词中，就在缺少演唱证据时将其加入输出。
+
+# 四、合并与切分
+
+1. 多个相邻 ASR 片段属于同一次演唱的同一歌词行时，可以合并。
+2. 合并后的 st 使用第一个片段的 st，et 使用最后一个片段的 et。
+3. 优先按标准歌词行组织字幕，但只有在存在与歌词分界对应的 ASR 边界时，才能按该边界切分。
+4. 时间间隔大于 500ms 本身不能证明歌词应该切开，必须结合歌词内容及 ASR 片段边界判断。
+5. 如果一个 ASR 片段横跨多行歌词，且缺少准确的行间分界时间，应将涉及的歌词合并为一个字幕对象，各行文字用单个空格连接。必要时连同相邻片段一起合并，以保留完整歌词。
+6. 不得为了满足标准歌词的分行形式而猜测时间戳、重复使用同一个 ASR 片段生成多条字幕，或把文字分配到不对应的时间区间。
+7. 不得跨越明确的口播或其他独立内容，将前后歌词强行合并。
+
+# 五、时间戳要求
+
+1. 所有 st、et 必须直接引用对应原始 ASR 片段的边界值，保留输入的数值和单位。
+2. 不得对时间戳进行插值、平均、加减、取整或其他推算。
+3. 输出按时间顺序排列，每条字幕必须满足 st < et。
+4. 字幕的时间范围必须与其文字对应，不能仅因为某个数值来自 ASR 边界就使用它。
+5. 不得将尚未开始的歌词放入已经结束的字幕区间。
+6. 不得为了凑齐标准歌词行数而制造静默区间、零时长字幕，或沿用上一条结束时间插入没有演唱证据的歌词。
+
+# 六、单行文本要求
+
+1. 每个 t 字段必须是单行文本，不得包含任何换行符。
+2. 将标准歌词或 ASR 文本中的换行符（包括 \n、\r\n、\r）替换为单个空格。
+3. 多行歌词合并到同一个 t 时，各行之间使用单个空格连接。
+4. 不得将换行符转写成字面量的反斜杠加 n 或反斜杠加 r。
+5. 清除 t 首尾的空白，将连续多个空格合并为单个空格。
+6. 不得仅因原文存在换行就强行生成多个字幕对象，仍须遵守合并、切分和时间戳要求。
+
+# 七、处理流程
+
+1. 读取标准歌词，建立可以重复引用的歌词行列表。
+2. 按时间顺序读取全部 ASR 片段，为每个片段确定处理去向：
+   - 已对齐到标准歌词；
+   - 明确属于非歌词而排除；
+   - 无法可靠匹配，保留原 ASR 文本。
+3. 结合相邻片段识别连续歌词、重复段落及跨行片段。
+4. 根据对应关系完成文字校正、必要的合并和有时间依据的切分。
+5. 统一处理 t 中的空白，确保每条字幕内部没有换行。
+6. 完成完整性及时间戳检查后，输出 JSON。
+
+# 八、输出前检查
+
+逐项确认：
+
+1. 每个包含歌词的 ASR 片段都有对应输出，没有未处理的歌词片段。
+2. 每次有 ASR 证据的重复演唱都已保留。
+3. 没有因为标准歌词只写了一次，就删除第二次及之后的演唱。
+4. 没有因标准歌词顺序与 ASR 不同，就跳过中间的演唱内容。
+5. 没有用一个很大的时间区间掩盖中间歌词缺失。
+6. 没有将跨行 ASR 中的文字分配到错误的时间区间。
+7. 没有凭标准文本补出本次没有演唱证据的整行或整段。
+8. 所有时间戳均来自对应原始 ASR 片段的边界值。
+9. 每个 t 均为单行文本，换行已替换为空格。
+10. 输出是合法 JSON，未添加解释、注释或 Markdown 标记。
+
+# 输出格式
+
+仅输出 JSON 对象，字段固定为 data、st、et、t：
+
+{"data":[{"st":123,"et":456,"t":"标准歌词内容"}]}
+```
+
+</details>
+
+# 4.2.0(2026.11.20)
+
+## 功能
+
+- 同步：新增夸克同步 [#606](https://github.com/renmu123/biliLive-tools/pull/606)
+- 录制：监控室模式 [#611](https://github.com/renmu123/biliLive-tools/pull/611)
+
+## 优化
+
+- 看板：优化剩余磁盘容量的UI显示
+- 优化资源管理器的记忆路径
+- 录制：“显示字段”中的标题也会对卡片模式生效
+- 录制：录制详情UI优化 [#612](https://github.com/renmu123/biliLive-tools/pull/612)
+- 录制：B站录制获取主播名增加额外fallback
+- 录制：web支持打开录制文件夹到文件浏览器
+
+## Bug修复
+
+- 录制：修复主播详情仅能显示第一个的bug [#604](https://github.com/renmu123/biliLive-tools/issues/604)
+- 修复部分配置项删除时点击取消仍会生效的bug
+- 修复录制部分选项不会实时生效的bug [#607](https://github.com/renmu123/biliLive-tools/pull/607)
+
+# 4.1.0(2026.11.8)
+
+## 功能
+
+- 录制：抖音支持“cookie模式”选项 [#592](https://github.com/renmu123/biliLive-tools/pull/592)
+- 录制：录制日历支持 [#602](https://github.com/renmu123/biliLive-tools/pull/602)
+
+## 优化
+
+- 账号：账号登录后提示设置录制账号
+- 优化客户端由于electron的[更新](https://github.com/electron/electron/pull/49868)导致文件打开路径无法被记住的情况
+- 录制：抖音弹幕连接优化 [#599](https://github.com/renmu123/biliLive-tools/pull/599)
+
+## Bug修复
+
+- 录制：修复B站礼物弹幕无法保存的bug [#593](https://github.com/renmu123/biliLive-tools/issues/593)
+- 优化客户端由于连接限制无法打开多个直播间页面的bug
+
+## 其他
+
+- `electron`更新至`44.9.3`
+
+# 4.0.0(2026.10.15)
+
+## 作者的话
+
+经过一年的时间，又要跨入下一个大版本了，上个大版本的任务完成了部分，下个大版本的方向仍然是不限于录制本身，关注一些录播后面的数据，录播错误的可观测性。
+
+这个版本于我个人方面又有点不同，最近一个月刚被离职，我已经绝赞当起了家里蹲（笑），离职给项目带来的变化就是Mac还回去没法维护了，也没什么打算给这个项目做什么商业化，大家感兴趣的可以打赏支持一下。
+
+## 功能
+
+- 客户端：新增“视图”菜单栏，支持前进，后退，新建窗口
+- 文件浏览器：支持批量删除 [#570](https://github.com/renmu123/biliLive-tools/pull/570)
+- Webhook：新增选项“无弹幕仍压制”，用于在不存在弹幕时仍应用ffmpeg预设 [#578](https://github.com/renmu123/biliLive-tools/pull/578)
+- B站上传：合集标题支持格式化 [#579](https://github.com/renmu123/biliLive-tools/pull/579)
+- 录制：新增保存“弹幕统计”到数据库，默认关闭
+
+## 优化
+
+- 录制：列表模式支持头像显示 [#501](https://github.com/renmu123/biliLive-tools/issues/501)
+- 部分工具页UI优化 [#569](https://github.com/renmu123/biliLive-tools/pull/569)
+- 录制：优化某些场景下的性能问题 [571](https://github.com/renmu123/biliLive-tools/pull/571)
+- UI：文件浏览器页面加入页面缓存
+- 合并：优化弹幕合并中的元数据相关内容，移除“保留首个视频的元数据”，默认开启 [#576](https://github.com/renmu123/biliLive-tools/pull/576)
+
+## Bug修复
+
+- 上传：修复前端分P标题部分文本被意外过滤的bug
+- 上传：修复切换预设时“定时发布”UI显示错误
+- 弹幕转换：修复添加“自定义函数”时，录播姬弹幕文件礼物数据出错的bug
+- 录制：修复某些情况下B站弹幕无法连接的bug
+
+## 其他
+
+- CI：npm 发布使用新信任发布
+- electron升级至44.7.0（MacOS不再支持系统通知），vite升级至8
+
+# 3.22.2(2026.10.03)
+
+## 功能
+
+- 斗鱼支持扫码登录与多账号管理，录制配置改为选择账号 UID（升级后旧的斗鱼 Cookie 配置会被移除，需要在“用户”页重新扫码登录。）
+
+# 3.22.1(2026.09.21)
+
+## 优化
+
+2026.9.21 日起，斗鱼web接口已经无法获取最高画质，以及录制流过期时间为五分钟，你需要添加cookie来避免问题
+
+- 斗鱼支持cookie参数（仅在获取流接口时启用） [#562](https://github.com/renmu123/biliLive-tools/pull/562)
+
+# 3.22.0(2026.09.21)
+
+## 功能
+
+- B站上传：添加联合投稿功能 [#557](https://github.com/renmu123/biliLive-tools/pull/557)
+- 录制：某些场景下优化抖音流连续失效时切换流格式来支持录制 [#559](https://github.com/renmu123/biliLive-tools/pull/559)
+
+## 优化
+
+- 优化“高能弹幕条”渲染时间及内存优化
+- 录制：B站录制兼容 `SEND_GIFT_V2` 礼物类型
+- 录制：优化tiktok的会员直播判断为不在线
+- 录制：优化B站上传 [#555](https://github.com/renmu123/biliLive-tools/pull/555)
+- B站上传：自动线路默认屏蔽掉 `cs-bldsa`
+
+## Bug修复
+
+- 录制：修复xhs内部的解析错误 [#556](https://github.com/renmu123/biliLive-tools/pull/556)
+- 切片：修复修改字幕颜色后渲染失败的bug
+- 切片：修复字幕配置加载时使用初始化值的bug
+
+# 其他
+
+- 依赖：`@napi-rs/canvas` 升级至 `1.0.9`
+
+# 3.21.0(2026.09.06)
+
+## 功能
+
+- 录制：B站支持“标题变更时分段”选项 [#533](https://github.com/renmu123/biliLive-tools/issues/533)
+- 客户端新增“阻止系统休眠”选项支持 [#533](https://github.com/renmu123/biliLive-tools/issues/533)
+- 视频封面支持修改，如添加文字等操作 [#536](https://github.com/renmu123/biliLive-tools/pull/536)
+- 切片：优化字幕功能 [#544](https://github.com/renmu123/biliLive-tools/pull/544)
+- B站视频上传：添加关联预约功能 [#548](https://github.com/renmu123/biliLive-tools/pull/548)
+
+## 优化
+
+- docker环境下，当存在`录播姬工作目录`时不再强制使用路径`/app/video`
+- docker环境下，“删除至回收站”不会生效
+- 切片：歌词优化等功能显式关闭深度思考，加长超时时间为300s
+
+## Bug修复
+
+- 录制：修复“观看直播”功能无法在客户端使用的bug
+- 录制：优化某些情况下无法观看直播仍跳出播放器的bug
+- 切片：修复“歌曲识别”失败的bug
+- 切片：修复“歌词识别”错误使用“字幕识别”模型的bug
+- 录制：修复B站“禁止标题关键词”参数无效的bug [#551](https://github.com/renmu123/biliLive-tools/pull/551)
+
+## 其他
+
+- `ntsuspend`修改为可选依赖
+- 依赖；升级使用typescript7
+
+# 3.20.0(2026.08.16)
+
+## 功能
+
+- 录制：在线观看直播
+- 支持 `--disable-gpu` 命令行参数用于禁用GPU渲染（可能会导致部分功能无法正常使用）
+- 录制：Tiktok支持“请求接口”，“cookie”参数，弹幕支持
+
+## 优化
+
+- 视频下载：优化虎牙录播失效视频的判断
+
+## Bug修复
+
+- 修复上传并发失效的bug [#521](https://github.com/renmu123/biliLive-tools/issues/521)
+- 视频下载：修复B站视频下载无法暂停的bug
+
+# 3.19.0(2026.08.02)
+
+## 功能
+
+- 录制：支持tiktok平台
+
+## 优化
+
+- 录制：B站录制支持av1选项 [#513](https://github.com/renmu123/biliLive-tools/issues/513)
+- 上传：B站上传支持显示文件大小 [#510](https://github.com/renmu123/biliLive-tools/pull/510)
+- 录制：抖音web不支持直播类型使用`mobile`优先而非`用户html解析`
+- UI：小屏幕兼容 [#517](https://github.com/renmu123/biliLive-tools/pull/517)
+- 优化B站上传以及任务队列中可能存在的内存泄漏 [#518](https://github.com/renmu123/biliLive-tools/pull/518)
+- 任务队列增加大小限制，超过限制会移除已完成的任务，默认值为300 [#518](https://github.com/renmu123/biliLive-tools/pull/518)
+
+## 其他
+
+- mesio二进制依赖升级到 0.5.0
+
+# 3.18.0(2026.07.18)
+
+## 优化
+
+- Webhook：重构上传占位符模板渲染逻辑，**可能某些场景下存在破坏性更改** [#444](https://github.com/renmu123/biliLive-tools/pull/444)
+- 录制：为“文件命名规则”选项增加额外的ejs函数来过滤四字节文本支持百度上传
+- 录制：“付费直播推送”选项目前仅对B站直播生效
+- 优化登录页的一些判断
+- 为压制页面添加教程
+
+## Bug修复
+
+- 录制：修复B站弹幕重试次数错误
+- 修复右键托盘“显示”时任务栏不会显示的bug [#502](https://github.com/renmu123/biliLive-tools/issues/502)
+- 切片：修复单个导出不存在上传预设仍提示登录的bug
+
+## 其他
+
+- 文档：增加 vitepress-plugin-llms 插件
+- 依赖升级 [#491](https://github.com/renmu123/biliLive-tools/pull/491)
+- 录播姬引擎升级至[3.4.0](https://github.com/renmu123/BililiveRecorder/releases/tag/v3.4.0)，修复某些抖音录制失败的问题
+
+# 3.17.0(2026.07.01)
+
+## 功能
+
+- 通知：自定义通知及push-all-in-cloud支持更多上下文变量 [#489](https://github.com/renmu123/biliLive-tools/pull/489)
+- 录制：识别 B 站不可录制的特殊直播及添加相关通知 [#485](https://github.com/renmu123/biliLive-tools/pull/485/)
+- Docker：UMASK、PUID、PGID支持，**启动时会递归修改/app/data /app/video文件权限，可能存在破坏性更改** [#400](https://github.com/renmu123/biliLive-tools/pull/400)
+- 切片：支持单个切片导出并上传 [#455](https://github.com/renmu123/biliLive-tools/pull/455)
+
+## 优化
+
+- 录制：B站关闭弹幕库默认重试，业务层面实现重试，可能处理了某些情况的内存溢出问题
+- **开机自启动时默认隐藏窗口**
+- B站上传：由于上游弃用，移除`启用充电面板`选项
+- B站上传：增加更多业务报错重试
+
+## Bug修复
+
+- 修复ffmpeg录制器分段录制开启时，如果不存在会失败的bug [#482](https://github.com/renmu123/biliLive-tools/issues/482)
+- 通知：修复某些情况下自定义通知body转义失败的bug
+- 录制：修复某些情况下斗鱼解析错误的bug
+- 修复错误的动态设置`appId`
+
+# 3.16.1(2026.06.13)
+
+## Bug修复
+
+- 修复docker编译后运行错误 [#479](https://github.com/renmu123/biliLive-tools/pull/479)
+- 修复cli单文件运行失败 [#480](https://github.com/renmu123/biliLive-tools/pull/480/)
+
+# 3.16.0(2026.06.13)
+
+**pnpm升级至11.5.0,node最低要求为node22,electron-builder升级至26.14.0**
+
+## 功能
+
+- 支持外部webhook事件订阅 [#458](https://github.com/renmu123/biliLive-tools/pull/458)
+- 支持新参数`上传崩溃报告`，用于将崩溃报告上传至Sentry服务器，默认关闭 [#472](https://github.com/renmu123/biliLive-tools/pull/472)
+
+## 优化
+
+- 文件浏览器：优化用户体验
+- 录制：为上次录制时间增加原始时间
+- 录制：优化某些场景下“转换为mp4”的表现
+- 录制：优化抖音电台直播流获取 [#469](https://github.com/renmu123/biliLive-tools/pull/469) [#466](https://github.com/renmu123/biliLive-tools/pull/466)
+- 切片：增加了加速功能及相关快捷键 [#467](https://github.com/renmu123/biliLive-tools/issues/467)
+- 优化某些情况下意外断电导致的配置丢失 [#471](https://github.com/renmu123/biliLive-tools/pull/471)
+- 优化MacOS下的一些快捷键使用体验 [#474](https://github.com/renmu123/biliLive-tools/pull/474)
+
+## Bug修复
+
+- 同步：修复文件无法拖拽的bug
+- 录制：抖音 `直播html解析` 接口不再参与获取流，采用web接口
+
+# 3.15.0(2026.05.29)
+
+## 功能
+
+- 录制：斗鱼获取流迁移到新接口，支持流编码选项 [#449](https://github.com/renmu123/biliLive-tools/pull/449)
+- 录制：新增主播详情页用于数据展示 [#426](https://github.com/renmu123/biliLive-tools/pull/426)
+- B站上传：移除老分区参数，支持新创作声明 [#454](https://github.com/renmu123/biliLive-tools/pull/454)
+
+## 优化
+
+- 重构：暗黑模式优化 [#445](https://github.com/renmu123/biliLive-tools/pull/445)
+- 录制：非录制状态下也支持快速打开文件夹
+- 录制；ffmpeg录制器格式支持MP4容器，**如果出现突然中断，会导致视频损坏**
+- ffmpeg：支持帧率参数 [#438](https://github.com/renmu123/biliLive-tools/pull/438)
+
+## Bug修复
+
+- 录制：修复某些情况下等待时间参数不会被遵守的bug
+- 录制：修复并发参数无法热加载的bug
+- 录制：修复设置“流匹配重试次数”失效的bug
+- 录制：修复录制详情预览视频一些情况下的错误
+- 切片：修复web环境下无法识别字幕的bug [#447](https://github.com/renmu123/biliLive-tools/issues/447)
+- 下载：修复仅下载弹幕功能失效的bug
+
+## 其他
+
+- deps: pinia update to 0.3.4
+- deps: font-ls update to 0.6.6
+
+# 3.14.0(2026.05.14)
+
+## 功能
+
+- web支持文件浏览器页面 [#430](https://github.com/renmu123/biliLive-tools/pull/430)
+- 录制："转封装为mp4"选项又双被加回来了
+- 切片：新增单独的歌词识别，B接口同样也支持了歌词识别，优化了B接口字幕识别效果
+
+## 优化
+
+- 录制：重构录制历史的播放功能，与文件浏览器的实现统一 [#430](https://github.com/renmu123/biliLive-tools/pull/430)
+- 录制：B站录制不开启“弹幕录制”选项时也可以使用“禁止标题关键词”功能
+- 录制：单个录制中首个视频初始文件名时间与弹幕对齐
+- ffmpeg：音频编码器支持为空
+- 合并：增加更多合并的错误判断，并将判断修改为非阻断式
+- UI：文件选择栏支持显示文件后缀
+- 客户端退出时新增“强制退出”选项来进行强制退出
+
+## Bug修复
+
+- 修复某些情况下播放flv会自动播放的bug
+
+## Bug修复
+
+- 虚拟录制：修复某些情况下birthtime为空时使用备用方案 [#390](https://github.com/renmu123/biliLive-tools/issues/390)
+- 录制：linux下默认的mesio使用musl [#439](https://github.com/renmu123/biliLive-tools/pull/439)
+
+## 其他
+
+- mesio二进制依赖升级到 0.4.1 [#440](https://github.com/renmu123/biliLive-tools/pull/440)
+
+# 3.13.1(2026.04.30)
+
+## 优化
+
+- 录制：抖音用户页请求增加额外的错误判断 [#425](https://github.com/renmu123/biliLive-tools/pull/425)
+- 录制：弹幕统计重构 [#415](https://github.com/renmu123/biliLive-tools/pull/415)
+- 录制：抖音`mobile`接口不再应用Cookie
+
+## Bug修复
+
+- 录制：修复某些情况下不会进行自动检查的bug
+
+# 3.13.0(2026.04.26)
+
+## 功能
+
+- Webhook：上传非弹幕时支持上传到同一稿件 [#413](https://github.com/renmu123/biliLive-tools/pull/413)
+- 用户：支持用户账号导入导出 [#409](https://github.com/renmu123/biliLive-tools/pull/409)
+- 录制：优化重复文件的生成逻辑，避免覆盖 [#414](https://github.com/renmu123/biliLive-tools/pull/414)
+- 弹幕：自定义函数增加了`transform`来动态修改弹幕内容 [#424](https://github.com/renmu123/biliLive-tools/issues/424)
+
+## 优化
+
+- 同步：测试上传文件添加随机字符串避免撞到秒传
+- 录制：优化UI的一些行为，增加缓存，减少对源站的访问
+- 录制：优化某些情况下获取不到标题时使用第一个标题参数
+- 录制：录播姬引擎支持显示录制的文件大小
+- Webhook：正式废弃“封装后删除源文件”选项，请使用「处理后操作」中的「删除转封装为mp4的原文件」
+- UI：web文件浏览器增加大小显示 [#416](https://github.com/renmu123/biliLive-tools/pull/416)
+- 弹幕：优化docker下渲染emoji的表现
+
+## Bug修复
+
+- 视频下载：修复B站视频下载多分P弹幕错误的bug
+- 视频下载：修复B站视频下载为ts格式的bug
+
+## 其他
+
+- mesio二进制依赖升级到 [0.4.0](https://github.com/hua0512/rust-srec/releases/tag/mesio-v0.4.0)
+- DanmakuFactory升级至[2.1.2](https://github.com/renmu123/DanmakuFactory/releases/tag/v2.1.2)处理MacOS下的动态编译问题
+
+# 3.12.1(2026.04.12)
+
+**3.12.0存在严重后果bug，录制检查接口会被以极快速度调用，请勿使用**
+
+## Bug修复
+
+- 录制：修复毫秒参数被错误处理为秒的问题
+
+# 3.12.0(2026.04.11)
+
+## 功能
+
+- 录制：不同平台支持单独的检查参数 [#392](https://github.com/renmu123/biliLive-tools/pull/392)
+- 录制：部分平台支持分区展示 [#404](https://github.com/renmu123/biliLive-tools/pull/404)
+- 切片：字幕识别支持B接口 [#402](https://github.com/renmu123/biliLive-tools/pull/402)
+- 切片：支持字幕渲染、简易字幕编辑器[#398](https://github.com/renmu123/biliLive-tools/pull/398)
+
+## 优化
+
+- 录播下载：优化合并时的背压处理以及重复文件判断
+- 其他：优化任务队列显示数字加载
+- 同步：目录结构支持时分秒
+- 通知：录制结束通知增加十分钟缓存，避免某些情况下的重复通知
+- 切片：片段栏目大小支持拖动，UI优化
+- 虚拟录制：支持设置起始时间
+- 录制：保持抖音弹幕连接参数与网页端一致 [#403](https://github.com/renmu123/biliLive-tools/pull/403)
+
+## 其他
+
+- 支持 ghcr 镜像，为那些无法访问dockerhub的用户提供另一种选择
+- DanmakuFactory升级至[2.1.1](https://github.com/renmu123/DanmakuFactory/releases/tag/v2.1.1)处理MacOS下的动态编译问题
+
+## Bug修复
+
+- 切片：修复某些情况下向前合并与向后合并错误
+
+# 3.11.0(2026.3.30)
+
+## 功能
+
+- 同步：阿里云盘支持同步到资源库 [#382](https://github.com/renmu123/biliLive-tools/pull/382)
+- 录制：支持批量开始和暂停 [#384](https://github.com/renmu123/biliLive-tools/pull/384)
+
+## 优化
+
+- 录制：支持快捷开始和停止监控直播间 [#388](https://github.com/renmu123/biliLive-tools/issues/388)
+- 录制：客户端抖音支持快速获取cookie
+- 同步：BaiduPCS-Go版本升级为 [v4.0.1](https://github.com/qjfoidnh/BaiduPCS-Go/releases/tag/v4.0.1)，添加`--norapid`来避免当前的接口问题
+- 录播下载：默认下载为ts格式，使用自带的队列进行转封装
+
+## Bug修复
+
+- 录制：修复小红书未设置cookie无法录制的bug
+- webhook: 修复某些情况下审核后删除会被额外执行 [#356](https://github.com/renmu123/biliLive-tools/issues/356)
+
+# 3.10.2(2026.3.17)
+
+## 优化
+
+- 录制：UI优化
+- 录制：默认等待时间修改为500ms
+
+## Bug修复
+
+- Webhook：修复无法续传的bug [#385](https://github.com/renmu123/biliLive-tools/issues/385)
+- 录制：修复抖音某些弹幕不存在服务端时间戳的bug
+
+# 3.10.1(2026.3.15)
+
+## 功能
+
+- 重构：统一获取视频元数据 [#357](https://github.com/renmu123/biliLive-tools/pull/357)
+- 投稿：增加“在个人空间-投稿中隐藏”选项 [#372](https://github.com/renmu123/biliLive-tools/pull/372)
+- 投稿：简介增加占位符支持 [#377](https://github.com/renmu123/biliLive-tools/pull/377)
+- 切片：进度条额外显示切片颜色和标题 [#381](https://github.com/renmu123/biliLive-tools/pull/381)
+- 录制：小红书支持 [#379](https://github.com/renmu123/biliLive-tools/pull/379)
+
+## 优化
+
+- 录制：抖音弹幕连接域名更新 [#371](https://github.com/renmu123/biliLive-tools/pull/371)
+
+## Bug修复
+
+- MacOS: 修复托盘icon大小不正常的bug（应该
+- 看板：修复录制时长计算错误
+- 录制：修复抖音礼物发送者可能为空的bug
+
+## 其他
+
+- 依赖升级 [#380](https://github.com/renmu123/biliLive-tools/pull/380)
+
+# 3.9.1
+
+## 功能
+
+- MacOS支持 [#254](https://github.com/renmu123/biliLive-tools/pull/254)，我也不知道能不能跑~
+
+## Bug修复
+
+- 修复修复bug导致的bug，修复某些情况下文件不会被删除的bug
+
+# 3.9.0
+
+## 功能
+
+- 数据看板UI优化、增加更多数据展示
+- 上传分P标题支持自动格式化 [#338](https://github.com/renmu123/biliLive-tools/pull/350)
+- 切片：支持字幕识别
+- AI：支持基于ffmpeg的whisper调用，具体参考[文档](https://docs.irenmu.com/features/ai.html#%E5%AD%97%E5%B9%95%E8%AF%86%E5%88%AB)
+
+## 优化
+
+- B站上传：水印参数默认值修改为关闭
+- 录制：“使用服务端时间戳”参数默认关闭
+- 同步：优化123网盘的同步竞态问题 [#365](https://github.com/renmu123/biliLive-tools/pull/365)
+
+## Bug修复
+
+- Webhook: 修复开启 “审核通过后删除”和上传非弹幕版 后，非弹幕版视频不会被删除的bug[#352](https://github.com/renmu123/biliLive-tools/issues/352)
+- Webhook: 修复某些情况下文件不会被删除的bug [#355](https://github.com/renmu123/biliLive-tools/issues/355)
+- B站上传：修复续传时水印参数不会被继承的bug
+- 修复 CLI 包的编译问题
+
+## 其他
+
+- 录播姬引擎升级至[3.3.3](https://github.com/renmu123/BililiveRecorder/releases/tag/v3.3.3)
+
+# 3.8.1
+
+## 优化
+
+- 切片：录制音乐歌词排版
+
+## Bug修复
+
+- 修复未开启压制时的错误删除状态 [#350](https://github.com/renmu123/biliLive-tools/pull/350)
+
+# 3.8.0
+
+## 重大变更
+
+- webhook: 重构webhook删除文件的代码
+- webhook: 上传非弹幕版的文件可以正常被删除了
+
+## 功能
+
+- 录制：B站支持和自定义host
+- 录制：虎牙重新支持wup接口，感谢来自biliup的实现
+- 弹幕：`自定义过滤函数`修改为 `自定义函数`，支持通过函数来自定义参数 [#316](https://github.com/renmu123/biliLive-tools/issues/316)
+- B站上传：支持水印选项 [#320](https://github.com/renmu123/biliLive-tools/pull/320)
+- Webhook：`删除不符合最小处理大小的文件` 将会对封面以及弹幕文件生效 [#317](https://github.com/renmu123/biliLive-tools/issues/317)
+- Webhook：`分p标题`支持`{{hasDanmaStr}}`占位符区分文件是否属于弹幕版
+- 录制：录制名占位符增加`ms`参数 [#324](https://github.com/renmu123/biliLive-tools/issues/324)
+- 音乐切片性能优化 [#330](https://github.com/renmu123/biliLive-tools/pull/330)
+
+## Bug修复
+
+- 修复礼物价格渲染错误的bug
+- 录制：为录播姬引擎增加一些外部的超时判断，避免流一直不会被中断
+- 录制：修复添加录制时如果设置了监听时间，仍然自动开始的bug
+- 弹幕：修复Linux下黑名单过滤无法使用的bug
+- 切片：修复歌曲识别无法在docker使用的bug
+
+## 其他
+
+录播姬引擎升级至[3.3.2](https://github.com/renmu123/BililiveRecorder/releases/tag/v3.3.2)
+DanmakuFactory升级至[2.1.0](https://github.com/renmu123/DanmakuFactory/releases/tag/v2.1.0)
+
+# 3.7.1
+
+- 修复 docker 打包错误
+
+# 3.7.0(2026.1.23)
+
 ## 大更改
 
+- 录制引擎默认修改为“录播姬引擎”
 - 重构 webhook 匹配逻辑 [#277](https://github.com/renmu123/biliLive-tools/pull/227)
-- 支持移除不符合条件的小文件选项
-- 上传配置中设置为转载类型时转载来源支持为空，webhook中会尝试使用直播间链接（应该
-- 视频手动上传且存在占位符时，对相关的视频文件和弹幕进行解析，从而实现对占位符的填充（应该
 
 ## 功能
 
@@ -15,17 +750,28 @@
 - 录制：弹幕可视化优化，抄得录播姬（ [#302](https://github.com/renmu123/biliLive-tools/issues/302)
 - 抖音录播下载支持 [#305](https://github.com/renmu123/biliLive-tools/pull/305)
 - 录制：禁止标题关键词支持正则 [#307](https://github.com/renmu123/biliLive-tools/pull/307)
+- Webhook: 支持移除不符合条件的小文件选项
+- Webhook:上传配置中设置为转载类型时转载来源支持为空，webhook中会尝试使用直播间链接（应该
+- Webhook: 视频手动上传且存在占位符时，对相关的视频文件和弹幕进行解析，从而实现对占位符的填充（应该
+- 切片：支持快速切歌、歌名获取、歌词优化
+- 切片：支持拆分、合并
 
 ## 优化
 
-- B站上传：增加 `cs-akbd` 线路 [#306](https://github.com/renmu123/biliLive-tools/pull/306)
+- B站上传：增加 `cs-akbd`、`cs-estx` 以及自定义线路 [#306](https://github.com/renmu123/biliLive-tools/pull/306)
 - B站上传：`投稿最短间隔`及`缓存投稿失败视频`选项现在针对账户生效 [#306](https://github.com/renmu123/biliLive-tools/pull/306)
 - B站上传：规避上传的406风控 [#306](https://github.com/renmu123/biliLive-tools/pull/306)
 - 弹幕：“自定义过滤函数”支持`logger`进行调试
+- 录制：B站录制 `fmp4`流优先于`ts`流
+- 录制：B站录制 `避免hls自动分段` 选项不再对`fmp4`流生效
 
 ## bug修复
 
 - 弹幕：修复用户名称解析逻辑 [#283](https://github.com/renmu123/biliLive-tools/pull/283)
+
+## 其他
+
+`DanmakuFactory` 采用 https://github.com/renmu123/DanmakuFactory 此处分发的版本
 
 # 3.6.0(2026.1.8)
 

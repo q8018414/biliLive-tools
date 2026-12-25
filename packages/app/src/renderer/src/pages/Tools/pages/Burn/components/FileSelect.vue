@@ -9,7 +9,9 @@
       v-model="fileList"
       :sort="props.sort"
       :placeholder="props.inputPlaceholder"
+      :filename-clean="props.filenameClean"
       @add-danmaku="addDanmaku"
+      :disableEdit="props.disableEdit"
     ></PartArea>
     <div v-else class="empty-area" :class="{ dragging: isOverDropZone }" @click="select">
       <div style="margin-bottom: 12px">
@@ -39,6 +41,7 @@ const fileList = defineModel<
     title: string;
     videoPath: string;
     danmakuPath?: string;
+    ext?: string;
   }[]
 >({ required: true });
 
@@ -48,9 +51,12 @@ const props = withDefaults(
     inputPlaceholder?: string;
     areaPlaceholder?: string;
     extensions?: string[];
+    disableEdit?: boolean;
+    filenameClean?: boolean;
   }>(),
   {
     sort: true,
+    filenameClean: true,
     inputPlaceholder: "请输入",
     areaPlaceholder: "请选择视频文件",
     extensions: () => supportedVideoExtensions,
@@ -109,6 +115,7 @@ const handleFiles = (files: string[]) => {
       title: window.path.parse(file).name,
       videoPath: file,
       danmakuPath: "",
+      ext: window.path.parse(file).ext,
     }));
 
   const allFiles = fileList.value.concat(newFiles);

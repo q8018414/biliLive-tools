@@ -27,6 +27,32 @@ manager.addRecorder({
 manager.startCheckLoop();
 ```
 
+## 独立订阅弹幕
+
+可以在未录制时订阅正在直播的抖音房间。每次订阅使用独立连接，不受录制弹幕设置影响；结束订阅时调用返回的函数。
+
+```ts
+import { createRecorderManager } from "@bililive-tools/manager";
+import { provider } from "@bililive-tools/douyin-recorder";
+
+const manager = createRecorderManager({ providers: [provider] });
+const recorder = manager.addRecorder({
+  providerId: provider.id,
+  channelId: "203641303310",
+  quality: "origin",
+  streamPriorities: [],
+  sourcePriorities: [],
+  disableAutoCheck: true,
+});
+
+if (!recorder.subscribeComments) throw new Error("此录制器不支持独立订阅弹幕");
+const unsubscribe = await recorder.subscribeComments((message) => {
+  console.log(message.type, message);
+});
+
+unsubscribe();
+```
+
 ## 参数
 
 ```ts
@@ -84,14 +110,14 @@ const { id } = await provider.resolveChannelInfoFromURL(url);
 
 `mobile` 及 `userHTML` 必须传入 `uid` 参数
 
-| 描述             | 备注                                     |
-| ---------------- | ---------------------------------------- |
-| web直播间接口    | 效果不错                                 |
-| mobile直播间接口 | 不易风控，无验证码，海外IP可能无法使用   |
-| 直播间web解析    | 易风控，有验证码，单个接口1M流量         |
-| 用户web解析      | 不易风控，海外IP无法使用，单个接口1M流量 |
-| 负载均衡         | 使用负载均衡算法来分摊防止风控           |
-| 随机             | 从几个接口里挑一个                       |
+| 描述             | 备注                                                   |
+| ---------------- | ------------------------------------------------------ |
+| web直播间接口    | 效果不错                                               |
+| mobile直播间接口 | 不易风控，无验证码，海外IP可能无法使用，不会应用Cookie |
+| 直播间web解析    | 易风控，有验证码，单个接口1M流量                       |
+| 用户web解析      | 不易风控，海外IP无法使用，单个接口1M流量               |
+| 负载均衡         | 使用负载均衡算法来分摊防止风控                         |
+| 随机             | 从几个接口里挑一个                                     |
 
 # 协议
 

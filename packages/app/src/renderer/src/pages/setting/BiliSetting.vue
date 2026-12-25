@@ -1,6 +1,6 @@
 <template>
   <div class="">
-    <n-form label-placement="left" :label-width="150">
+    <n-form label-placement="left" :label-width="labelWidth">
       <n-form-item>
         <template #label>
           <Tip
@@ -9,7 +9,7 @@
             placement="bottom"
           ></Tip>
         </template>
-        <n-select v-model:value="config.biliUpload.line" :options="lineOptions" filterable />
+        <n-select v-model:value="config.biliUpload.line" :options="lineOptions" filterable tag />
       </n-form-item>
       <n-form-item>
         <template #label>
@@ -33,7 +33,7 @@
       </n-form-item>
       <n-form-item>
         <template #label>
-          <Tip text="并发" tip="单个分P上传并发数，并非全局最大上传数"></Tip>
+          <Tip text="并发" tip="单个分P内上传并发数，并非全局最大上传任务限制"></Tip>
         </template>
         <n-input-number v-model:value="config.biliUpload.concurrency" min="1" max="128">
         </n-input-number>
@@ -90,15 +90,6 @@
       <n-form-item>
         <template #label>
           <Tip
-            text="使用必剪api"
-            tip="开启后，投稿使用必剪接口，编辑仍然使用web接口，用于解决部分风控"
-          ></Tip>
-        </template>
-        <n-switch v-model:value="config.biliUpload.useBCutAPI" />
-      </n-form-item>
-      <n-form-item>
-        <template #label>
-          <Tip
             text="自动更新帐号授权"
             tip="一天检查一次，过期时间在十天以下时会尝试自动更新，如果因某些情况授权已失效，会更新失败"
           ></Tip>
@@ -110,10 +101,15 @@
 </template>
 
 <script setup lang="ts">
+import { useBreakpoints } from "@renderer/hooks";
 import type { AppConfig } from "@biliLive-tools/types";
 
 const config = defineModel<AppConfig>("data", {
   default: () => {},
+});
+const { isMobile } = useBreakpoints();
+const labelWidth = computed(() => {
+  return isMobile.value ? "90px" : "150px";
 });
 
 const lineOptions = [

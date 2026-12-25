@@ -1,7 +1,11 @@
+import path from "node:path";
+import fs from "fs-extra";
+
 import Router from "@koa/router";
 
 import { mergeXml } from "@biliLive-tools/shared/task/danmu.js";
 import { parseDanmu } from "@biliLive-tools/shared/danmu/index.js";
+import { fileCache } from "../index.js";
 
 const router = new Router({
   prefix: "/danma",
@@ -28,18 +32,16 @@ function int2HexColor(color: number): string {
   return `#${hex}`;
 }
 
-router.post("/parseForArtPlayer", async (ctx) => {
-  const { filepath } = ctx.request.body as {
-    filepath: string;
-  };
-  const data = await parseDanmu(filepath);
+type ParsedDanmu = Awaited<ReturnType<typeof parseDanmu>>;
+
+function parseForArtPlayerData(data: ParsedDanmu) {
   const danmuList: {
-    text: string; // 弹幕文本
-    time: number; // 弹幕时间, 默认为当前播放器时间
-    mode: 0 | 1 | 2; // 弹幕模式: 0: 滚动(默认)，1: 顶部，2: 底部
-    color: string; // 弹幕颜色，默认为白色
-    border: boolean; // 弹幕是否有描边, 默认为 false
-    style: {}; // 弹幕自定义样式, 默认为空对象
+    text: string;
+    time: number;
+    mode: 0 | 1 | 2;
+    color: string;
+    border: boolean;
+    style: {};
   }[] = [];
   for (const item of data.danmu) {
     if (!item.text) continue;
@@ -68,7 +70,66 @@ router.post("/parseForArtPlayer", async (ctx) => {
       style: {},
     });
   }
-  ctx.body = danmuList;
+  return danmuList;
+}
+
+function parseSuperChats(data: ParsedDanmu) {
+  return data.sc
+    .filter((item) => Number.isFinite(item.ts) && item.text)
+    .map((item) => ({
+      time: item.ts,
+      text: item.text,
+      user: item.user,
+      price: Number(item.gift_price) || 0,
+    }));
+}
+
+router.get("/content/:id", async (ctx) => {
+  const { id } = ctx.params;
+  const file = fileCache.get(id);
+  if (!file) {
+    ctx.status = 404;
+    ctx.body = { message: "弹幕文件不存在" };
+    return;
+  }
+  if (!(await fs.pathExists(file.path))) {
+    ctx.status = 404;
+    ctx.body = { message: "弹幕文件不存在" };
+    return;
+  }
+
+  const ext = path.extname(file.path).toLowerCase();
+  if (ext === ".ass") {
+    ctx.body = {
+      danmaType: "ass",
+      content: await fs.readFile(file.path, "utf-8"),
+    };
+    return;
+  }
+  if (ext === ".xml") {
+    const data = await parseDanmu(file.path);
+    ctx.body = {
+      danmaType: "xml",
+      content: parseForArtPlayerData(data),
+      sc: parseSuperChats(data),
+    };
+    return;
+  }
+
+  ctx.status = 400;
+  ctx.body = { message: "不支持的弹幕格式" };
+});
+
+router.post("/parseForArtPlayer", async (ctx) => {
+  const { filepath } = ctx.request.body as {
+    filepath: string;
+  };
+  ctx.body = parseForArtPlayerData(await parseDanmu(filepath));
+});
+
+router.post("/parseSCForArtPlayer", async (ctx) => {
+  const { filepath } = ctx.request.body as { filepath: string };
+  ctx.body = parseSuperChats(await parseDanmu(filepath));
 });
 
 export default router;

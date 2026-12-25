@@ -1,21 +1,33 @@
 <template>
   <n-modal v-model:show="showModal" :mask-closable="false" auto-focus :on-after-enter="handleOpen">
     <n-card
-      style="width: calc(100% - 60px); max-height: 80%"
+      style="max-height: 80%"
       :bordered="false"
-      size="huge"
       role="dialog"
       aria-modal="true"
       class="card"
+      :style="{
+        width: isMobile ? '100%' : 'calc(100% - 60px)',
+      }"
     >
       <div>
         <p>续传只会增加分p，不会对稿件进行编辑</p>
-        <div style="display: flex; gap: 10px; align-items: center">
+        <div class="haeder" style="display: flex; gap: 10px; align-items: center">
+          <div class="search">
+            <n-input
+              v-model:value="keyword"
+              placeholder="搜索稿件标题"
+              clearable
+              @keyup.enter="search"
+            />
+            <n-button type="primary" @click="search">搜索</n-button>
+          </div>
           <n-pagination
             v-model:page="page"
             :page-count="pageCount"
-            size="medium"
             show-quick-jumper
+            :size="isMobile ? 'small' : 'medium'"
+            :page-slot="isMobile ? 6 : 9"
           />
 
           <n-button style="margin-left: auto" class="btn" @click="close">取消</n-button>
@@ -41,6 +53,7 @@
 <script setup lang="ts">
 import { useAppConfig } from "@renderer/stores";
 import { biliApi } from "@renderer/apis";
+import { useBreakpoints } from "@renderer/hooks";
 
 const { appConfig } = storeToRefs(useAppConfig());
 
@@ -50,6 +63,7 @@ const emits = defineEmits<{
   confirm: [aid: string];
 }>();
 const notice = useNotification();
+const { isMobile } = useBreakpoints();
 
 const list = ref<
   {
@@ -68,6 +82,7 @@ const list = ref<
 
 const page = ref(1);
 const pageCount = ref(1);
+const keyword = ref("");
 
 watch(
   () => page.value,
@@ -75,6 +90,15 @@ watch(
     getArchives();
   },
 );
+
+const search = () => {
+  console.log("search", page.value, keyword.value);
+  if (page.value === 1) {
+    getArchives();
+  } else {
+    page.value = 1;
+  }
+};
 
 const getArchives = async () => {
   const uid = appConfig.value.uid;
@@ -89,10 +113,11 @@ const getArchives = async () => {
     {
       pn: page.value,
       ps: 20,
+      keyword: keyword.value.trim() || undefined,
     },
     uid,
   );
-  pageCount.value = Math.ceil(data.page.count / data.page.ps);
+  pageCount.value = Math.max(1, Math.ceil(data.page.count / data.page.ps));
 
   list.value = data.arc_audits;
 };
@@ -118,6 +143,14 @@ const selectMedia = (item) => {
 </script>
 
 <style scoped lang="less">
+.search {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 240px;
+  flex-shrink: 0;
+}
+
 .footer {
   text-align: right;
   .btn + .btn {
@@ -147,6 +180,19 @@ const selectMedia = (item) => {
     }
     &.selected {
       border-color: var(--color-primary-active);
+    }
+  }
+}
+.card {
+  @media (max-width: 628px) {
+    :deep(.n-card-content) {
+      padding: 10px;
+    }
+    .haeder {
+      flex-wrap: wrap;
+    }
+    .search {
+      width: 100%;
     }
   }
 }

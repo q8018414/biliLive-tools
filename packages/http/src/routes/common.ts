@@ -1,16 +1,19 @@
 import { exec } from "node:child_process";
 import path from "node:path";
-import os from "node:os";
 import fs from "fs-extra";
-import multer from "../middleware/multer.js";
+import { checkDiskSpace } from "check-disk-space";
 
 import Router from "@koa/router";
 import semver from "semver";
-import { uuid, getTempPath } from "@biliLive-tools/shared/utils/index.js";
+import { z } from "zod";
+import { uuid } from "@biliLive-tools/shared/utils/index.js";
 import { readXmlTimestamp, parseMeta } from "@biliLive-tools/shared/task/video.js";
 import { genTimeData } from "@biliLive-tools/shared/danmu/hotProgress.js";
 import { parseDanmu } from "@biliLive-tools/shared/danmu/index.js";
-import { statisticsService } from "@biliLive-tools/shared/db/index.js";
+import { statisticsService, recordHistoryService } from "@biliLive-tools/shared/db/index.js";
+import recorderService from "../services/recorder.js";
+import { streamVideoFile } from "../services/videoFile.js";
+import { MONITOR_ROOM_SIZES, MONITOR_ROOM_STAT_KEY } from "../types/monitorRoom.js";
 
 import { config, handler, appConfig, fileCache } from "../index.js";
 import { container } from "../index.js";
@@ -18,7 +21,22 @@ import { container } from "../index.js";
 const router = new Router({
   prefix: "/common",
 });
-const upload = multer({ dest: os.tmpdir() });
+
+const monitorRoomLayoutSchema = z.object({
+  manageButtonVisible: z.boolean().default(true),
+  hideTitleBar: z.boolean().default(false),
+  rooms: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        size: z.enum(MONITOR_ROOM_SIZES),
+        muted: z.boolean().default(true),
+        volume: z.number().min(0).max(1).default(0.7),
+      }),
+    )
+    .max(9)
+    .refine((rooms) => new Set(rooms.map((room) => room.id)).size === rooms.length),
+});
 
 router.get("/version", (ctx) => {
   ctx.body = config.version;
@@ -59,7 +77,6 @@ router.get("/files", async (ctx) => {
 
   if (root == "/" && process.platform === "win32") {
     const drives = await getDriveLetters();
-    root = drives[0];
     ctx.body = {
       list: drives.map((drive) => ({ type: "directory", name: drive, path: `${drive}\\` })),
       parent: "",
@@ -78,6 +95,7 @@ router.get("/files", async (ctx) => {
       type: "directory" | "file";
       name: string;
       path: string;
+      size?: number;
     }[] = [];
     for (const name of paths) {
       const filePath = path.join(root, name);
@@ -92,6 +110,7 @@ router.get("/files", async (ctx) => {
           type: type,
           name: name,
           path: filePath,
+          size: type === "file" ? fileStat.size : undefined,
         });
       } catch (error) {
         continue;
@@ -111,20 +130,6 @@ router.get("/files", async (ctx) => {
   }
 });
 
-router.post("/fileJoin", async (ctx) => {
-  const { dir, name } = ctx.request.body as {
-    dir: string;
-    name: string;
-  };
-  if (!fs.existsSync(dir)) {
-    ctx.status = 400;
-    ctx.body = "文件夹不存在";
-    return;
-  }
-  const filePath = path.join(dir, name);
-  ctx.body = filePath;
-});
-
 router.post("/danma/timestamp", async (ctx) => {
   const { filepath } = ctx.request.body as {
     filepath: string;
@@ -133,7 +138,7 @@ router.post("/danma/timestamp", async (ctx) => {
   ctx.body = await readXmlTimestamp(filepath);
 });
 
-router.post("/parseMeta", async (ctx) => {
+router.post("/parse-video-metadata", async (ctx) => {
   const files = ctx.request.body as {
     videoFilePath?: string;
     danmaFilePath?: string;
@@ -150,31 +155,53 @@ router.get("/fonts", async (ctx) => {
   ctx.body = await getFontsList();
 });
 
-router.post("/cover/upload", upload.single("file"), async (ctx) => {
-  const file = ctx.request?.file?.path as string;
-  if (!file) {
-    ctx.status = 400;
-    ctx.body = "No file selected";
-    return;
-  }
-  const originalname = ctx.request?.file?.originalname as string;
-  const ext = path.extname(originalname);
-
-  const coverPath = path.join(config.userDataPath, "cover");
-  const outputName = `${uuid()}${ext}`;
-  // 将图片复制到指定目录
-  await fs.ensureDir(coverPath);
-  await fs.copyFile(file, path.join(coverPath, outputName));
-  await fs.remove(file).catch(() => {});
-  ctx.body = {
-    name: outputName,
-    path: `/assets/cover/${outputName}`,
-  };
-});
-
 router.get("/appStartTime", async (ctx) => {
   const data = statisticsService.query("start_time");
   ctx.body = data?.value;
+});
+
+router.get("/statistics", async (ctx) => {
+  const startTime = statisticsService.query("start_time");
+  const videoTotalDuaration = recordHistoryService.getTotalDuration();
+  const recordingNum = recorderService.getRecorderNum(true);
+  const recorderNum = recorderService.getRecorderNum(false);
+  ctx.body = {
+    startTime: startTime?.value || null,
+    videoTotalDuaration,
+    recordingNum,
+    recorderNum,
+  };
+});
+
+router.get("/monitor-room", (ctx) => {
+  const saved = statisticsService.query(MONITOR_ROOM_STAT_KEY);
+  if (!saved) {
+    ctx.body = { payload: null };
+    return;
+  }
+
+  try {
+    const layout = monitorRoomLayoutSchema.parse(JSON.parse(saved.value));
+    ctx.body = { payload: layout };
+  } catch {
+    ctx.status = 500;
+    ctx.body = "监控室配置无效";
+  }
+});
+
+router.put("/monitor-room", (ctx) => {
+  const result = monitorRoomLayoutSchema.safeParse(ctx.request.body);
+  if (!result.success) {
+    ctx.status = 400;
+    ctx.body = "监控室配置无效";
+    return;
+  }
+
+  statisticsService.addOrUpdate({
+    where: { stat_key: MONITOR_ROOM_STAT_KEY },
+    create: { stat_key: MONITOR_ROOM_STAT_KEY, value: JSON.stringify(result.data) },
+  });
+  ctx.body = { payload: result.data };
 });
 
 router.get("/exportLogs", async (ctx) => {
@@ -193,9 +220,9 @@ router.post("/readDanma", async (ctx) => {
     filepath: string;
   };
   // 只允许读取ass或xml文件
-  if (!filepath.endsWith(".ass") && !filepath.endsWith(".xml")) {
+  if (!filepath.endsWith(".ass") && !filepath.endsWith(".xml") && !filepath.endsWith(".srt")) {
     ctx.status = 400;
-    ctx.body = "文件不是ass或xml格式";
+    ctx.body = "文件不是ass、xml或srt格式";
     return;
   }
 
@@ -239,14 +266,6 @@ router.post("/writeLLC", async (ctx) => {
   ctx.body = "success";
 });
 
-router.post("/fileExists", async (ctx) => {
-  const { filepath } = ctx.request.body as {
-    filepath: string;
-  };
-  const exists = await fs.pathExists(filepath);
-  ctx.body = exists;
-});
-
 router.post("/genTimeData", async (ctx) => {
   const { filepath } = ctx.request.body as {
     filepath: string;
@@ -256,7 +275,7 @@ router.post("/genTimeData", async (ctx) => {
 });
 
 // 申请视频ID接口
-router.post("/apply-video-id", async (ctx) => {
+router.post("/applyVideoId", async (ctx) => {
   const { videoPath } = ctx.request.body as { videoPath: string };
 
   if (!(await fs.pathExists(videoPath))) {
@@ -307,6 +326,7 @@ router.post("/apply-video-id", async (ctx) => {
   // 存储ID和视频路径的映射关系
   fileCache.set(videoId, { path: videoPath, expireAt });
 
+  // 这玩意不能轻易改，空就是默认值
   let type = "";
   switch (extname) {
     case ".flv":
@@ -344,61 +364,7 @@ router.get("/video/:videoId", async (ctx) => {
     return;
   }
 
-  // 获取文件扩展名并确定正确的Content-Type
-  const extname = path.extname(videoPath).toLowerCase();
-  let contentType = "video/mp4"; // 默认类型
-
-  // 设置不同格式的Content-Type
-  switch (extname) {
-    case ".mp4":
-      contentType = "video/mp4";
-      break;
-    case ".flv":
-      contentType = "video/x-flv";
-      break;
-    case ".m4s":
-      contentType = "video/iso.segment";
-      break;
-    case ".ts":
-      contentType = "video/mp2t";
-      break;
-    case ".mkv":
-      contentType = "video/x-matroska";
-      break;
-    case ".webm":
-      contentType = "video/webm";
-      break;
-    default:
-      contentType = "application/octet-stream"; // 未知类型默认为二进制流
-      break;
-  }
-
-  const stat = await fs.stat(videoPath);
-  const fileSize = stat.size;
-  const range = ctx.headers.range;
-
-  if (range) {
-    const parts = range.replace(/bytes=/, "").split("-");
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-    const chunksize = end - start + 1;
-    const file = fs.createReadStream(videoPath, { start, end });
-    const head = {
-      "Content-Range": `bytes ${start}-${end}/${fileSize}`,
-      "Accept-Ranges": "bytes",
-      "Content-Length": chunksize,
-      "Content-Type": contentType,
-    };
-    ctx.res.writeHead(206, head);
-    ctx.body = file;
-  } else {
-    const head = {
-      "Content-Length": fileSize,
-      "Content-Type": contentType,
-    };
-    ctx.res.writeHead(200, head);
-    ctx.body = fs.createReadStream(videoPath);
-  }
+  await streamVideoFile(ctx, videoPath);
 });
 
 router.post("/parseDanmu", async (ctx) => {
@@ -665,18 +631,46 @@ router.get("/checkUpdate", async (ctx) => {
 });
 
 /**
- * @api {get} /common/tempPath 获取缓存文件夹路径
- * @apiDescription 获取当前配置的缓存文件夹路径
- * @apiSuccess {string} path 缓存文件夹路径
+ * @api {get} /common/diskSpace 获取磁盘空间信息
+ * @apiDescription 获取录制文件夹所在磁盘的空间信息
+ * @apiSuccess {number} total 总空间（GB）
+ * @apiSuccess {number} free 可用空间（GB）
+ * @apiSuccess {number} used 已用空间（GB）
+ * @apiSuccess {number} usedPercentage 使用百分比
  */
-router.get("/tempPath", async (ctx) => {
+router.get("/diskSpace", async (ctx) => {
   try {
-    const tempPath = getTempPath();
-    ctx.body = tempPath;
+    const config = appConfig.getAll();
+    const recoderFolder = config?.recorder?.savePath;
+
+    if (!recoderFolder) {
+      ctx.status = 400;
+      ctx.body = "未配置文件夹路径";
+      return;
+    }
+
+    if (!(await fs.pathExists(recoderFolder))) {
+      ctx.status = 404;
+      ctx.body = "文件夹不存在";
+      return;
+    }
+
+    const diskInfo = await checkDiskSpace(recoderFolder);
+    const totalGB = diskInfo.size / (1024 * 1024 * 1024);
+    const freeGB = diskInfo.free / (1024 * 1024 * 1024);
+    const usedGB = totalGB - freeGB;
+    const usedPercentage = (usedGB / totalGB) * 100;
+
+    ctx.body = {
+      total: Number(totalGB.toFixed(2)),
+      free: Number(freeGB.toFixed(2)),
+      used: Number(usedGB.toFixed(2)),
+      usedPercentage: Number(usedPercentage.toFixed(2)),
+    };
   } catch (error) {
-    console.error("获取缓存路径失败:", error);
+    console.error("获取磁盘空间失败:", error);
     ctx.status = 500;
-    ctx.body = "获取缓存路径失败";
+    ctx.body = "获取磁盘空间失败";
   }
 });
 

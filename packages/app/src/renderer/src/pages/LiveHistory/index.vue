@@ -1,6 +1,5 @@
 <template>
   <div class="live-history">
-    <!-- TODO:增加一个header来展示主播相关数据，支持聚合通过liveId来进行聚合展示 -->
     <!-- 查询表单 -->
     <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 20px">
       <n-date-picker
@@ -21,7 +20,7 @@
       />
       <ColumnSelector v-model="visibleColumns" :columns="columnConfig" />
       <n-button type="primary" @click="handleQuery"> 查询 </n-button>
-      <n-button @click="goBack">返回</n-button>
+      <n-button @click="goBack">{{ isCalendarWindow ? "关闭" : "返回" }}</n-button>
     </div>
 
     <!-- 房间信息 -->
@@ -54,34 +53,25 @@
     </div>
 
     <n-empty v-else-if="!loading && hasQueried" description="没有查询到相关记录" />
-
-    <PreviewModal
-      v-model:visible="previewModalVisible"
-      :files="previewFiles"
-      :hotProgress="{
-        visible: false,
-        sampling: 60,
-        height: 10,
-        color: 'white',
-        fillColor: 'white',
-      }"
-    ></PreviewModal>
   </div>
 </template>
 
 <script setup lang="ts">
 import { useRoute, useRouter } from "vue-router";
-import { recordHistoryApi, commonApi } from "../../apis";
+import { recordHistoryApi } from "../../apis";
 import { NIcon } from "naive-ui";
 import { FolderOpenOutline, DownloadOutline } from "@vicons/ionicons5";
 import { Delete20Regular, PlayCircle24Regular } from "@vicons/fluent";
 import { FileOpenOutlined } from "@vicons/material";
 import { useConfirm } from "@renderer/hooks";
 import { useVisibleColumns } from "@renderer/hooks/useVisibleColumns";
-import PreviewModal from "../Home/components/previewModal.vue";
 import ColumnSelector from "@renderer/components/ColumnSelector.vue";
+import { openHistoryRecordFolder, toVideoPlayerPage } from "@renderer/utils/pages";
+import { formatTime, formatDuration } from "@renderer/utils";
+import { useTitle } from "@vueuse/core";
 
 import type { VNode } from "vue";
+import type { QueryRecordsParams } from "../../apis/recordHistory";
 
 // 类型定义
 interface StreamerInfo {
@@ -93,6 +83,7 @@ interface StreamerInfo {
 interface QueryParams {
   room_id: string;
   platform: string;
+  liveId?: string;
   page: number;
   pageSize: number;
   startTime: number | null;
@@ -125,23 +116,43 @@ interface ColumnConfig {
   label: string;
 }
 
+defineOptions({
+  name: "LiveHistory",
+});
 const route = useRoute();
-
+const pageTitle = useTitle();
+const isCalendarWindow = route.query.calendarWindow === "1" && !window.isWeb;
+const parseRouteDate = (value: unknown): number | null => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return null;
+  }
+  return date.getTime();
+};
+const routeDate = parseRouteDate(route.query.date);
+const endOfLocalDay = (timestamp: number) => {
+  const date = new Date(timestamp);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime() - 1;
+};
 // 主播信息
 const streamerInfo = reactive<StreamerInfo>({
   platform: (route.query.platform as string) || "",
   room_id: (route.query.channelId as string) || "",
   name: (route.query.name as string) || "",
 });
+pageTitle.value = `${streamerInfo.name} 录制历史`;
 
 // 查询参数
 const queryParams = reactive<QueryParams>({
   room_id: streamerInfo.room_id,
   platform: streamerInfo.platform,
+  liveId: (route.query.liveId as string) || undefined,
   page: 1,
   pageSize: 10,
-  startTime: null,
-  endTime: null,
+  startTime: routeDate,
+  endTime: routeDate,
 });
 
 // 状态变量
@@ -202,12 +213,12 @@ const allColumns: {
   {
     title: "持续时长",
     key: "duration",
-    render: (row: LiveRecord) => formatDuration(row.record_start_time, row.record_end_time),
+    render: (row: LiveRecord) => formatWithStart(row.record_start_time, row.record_end_time),
   },
   {
     title: "视频时长",
     key: "video_duration",
-    render: (row: LiveRecord) => _formatDuration(row.video_duration),
+    render: (row: LiveRecord) => formatDuration(row.video_duration),
   },
   {
     title: "弹幕数量",
@@ -260,21 +271,30 @@ const allColumns: {
             { default: () => h(FileOpenOutlined) },
           ),
         );
-        subNodes.push(
-          h(
-            NIcon,
-            {
-              size: "20",
-              style: {
-                cursor: "pointer",
-              },
-              title: "打开文件夹",
-              onClick: () => openFolder(row.id),
-            },
-            { default: () => h(FolderOpenOutline) },
-          ),
-        );
       }
+      subNodes.push(
+        h(
+          NIcon,
+          {
+            size: "20",
+            style: {
+              cursor: "pointer",
+            },
+            title: "打开文件夹",
+            onClick: () => openFolder(row.id),
+            onMousedown: (event: MouseEvent) => {
+              if (event.button === 1) event.preventDefault();
+            },
+            onAuxclick: (event: MouseEvent) => {
+              if (event.button === 1) {
+                event.preventDefault();
+                openFolder(row.id, true);
+              }
+            },
+          },
+          { default: () => h(FolderOpenOutline) },
+        ),
+      );
       if (window.isWeb) {
         subNodes.push(
           h(
@@ -339,20 +359,28 @@ const handleQuery = async (): Promise<void> => {
   // 确保从路由参数更新最新的查询参数
   queryParams.room_id = streamerInfo.room_id;
   queryParams.platform = streamerInfo.platform;
-
+  queryParams.liveId = route.query.liveId as string | undefined;
   if (!queryParams.room_id || !queryParams.platform) {
     console.error("缺少必要的房间号或平台参数");
     return;
   }
 
   // 将时间戳传递给API
-  const apiParams = { ...queryParams };
+  const endTime = queryParams.endTime;
+  const apiParams: QueryRecordsParams = {
+    room_id: queryParams.room_id,
+    platform: queryParams.platform,
+    liveId: queryParams.liveId,
+    page: queryParams.page,
+    pageSize: queryParams.pageSize,
+    startTime: queryParams.startTime ?? undefined,
+    endTime: endTime === null ? undefined : endOfLocalDay(endTime),
+  };
 
   loading.value = true;
   hasQueried.value = true;
 
   try {
-    // @ts-ignore
     const result = await recordHistoryApi.queryRecords(apiParams);
     recordList.value = result.data || [];
     pagination.total = result.pagination.total;
@@ -362,6 +390,7 @@ const handleQuery = async (): Promise<void> => {
     // 如果有数据，可以从第一条记录获取主播名称
     if (result.data && result.data.length > 0 && result.data[0].streamer_name) {
       streamerInfo.name = result.data[0].streamer_name;
+      pageTitle.value = `${streamerInfo.name} 录制历史`;
     }
   } catch (error) {
     console.error("查询直播记录失败", error);
@@ -382,38 +411,12 @@ const handlePageSizeChange = (pageSize: number): void => {
   handleQuery();
 };
 
-// 格式化时间
-const formatTime = (timestamp: number): string => {
-  if (!timestamp) return "--";
-  const date = new Date(timestamp);
-  return date
-    .toLocaleString("zh-CN", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    })
-    .replace(/\//g, "-");
-};
-
 // 计算录制时长
-const formatDuration = (startTime: number, endTime: number | null): string => {
+const formatWithStart = (startTime: number, endTime: number | null): string => {
   if (!startTime || !endTime) return "--";
 
   const duration = (endTime - startTime) / 1000; // 秒
-  return _formatDuration(duration);
-};
-
-const _formatDuration = (duration?: number) => {
-  if (!duration) return "--";
-  const hours = Math.floor(duration / 3600);
-  const minutes = Math.floor((duration % 3600) / 60);
-  const seconds = Math.floor(duration % 60);
-
-  return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
+  return formatDuration(duration);
 };
 
 // 打开文件
@@ -446,11 +449,9 @@ const downloadFile = async (id: number) => {
   }
 };
 
-const openFolder = async (id: number) => {
+const openFolder = async (id: number, newTab = false) => {
   try {
-    const { videoFilePath } = await recordHistoryApi.getFileInfo(id);
-    if (!videoFilePath) return;
-    window.api.common.showItemInFolder(videoFilePath);
+    await openHistoryRecordFolder(id, newTab);
   } catch (error: any) {
     notice.error({
       title: error.message || error,
@@ -477,40 +478,21 @@ const removeRecord = async (id: number) => {
 
 const router = useRouter();
 const goBack = () => {
+  if (isCalendarWindow) {
+    window.close();
+    return;
+  }
   router.back();
 };
 
-const previewModalVisible = ref(false);
-const previewFiles = ref({
-  video: "",
-  danmu: "",
-  type: "",
-});
 const previewVideo = async (id: number) => {
-  try {
-    const { videoFileId, videoFileExt, danmaFilePath } = await recordHistoryApi.getFileInfo(id);
-    if (videoFileExt === "ts") {
-      notice.warning({
-        title: `暂不支持预览ts格式的视频`,
-        duration: 2000,
-      });
-      return;
-    }
-    const videoUrl = await commonApi.getVideo(videoFileId);
-    previewFiles.value.video = videoUrl;
-    previewFiles.value.type = videoFileExt;
-    previewFiles.value.danmu = danmaFilePath || "";
-    previewModalVisible.value = true;
-  } catch (error: any) {
-    notice.error({
-      title: error.message || error,
-    });
-  }
+  const { videoFileId, videoFileExt, danmaFileId } = await recordHistoryApi.getFileInfo(id);
+  toVideoPlayerPage({
+    videoId: videoFileId,
+    videoType: videoFileExt,
+    danmaId: danmaFileId,
+  });
 };
-
-defineOptions({
-  name: "LiveHistory",
-});
 </script>
 
 <style scoped>

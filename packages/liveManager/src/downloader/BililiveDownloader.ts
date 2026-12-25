@@ -2,7 +2,7 @@ import EventEmitter from "node:events";
 import { spawn, ChildProcess } from "node:child_process";
 
 import { DEFAULT_USER_AGENT } from "./index.js";
-import { StreamManager, getBililivePath } from "../index.js";
+import { StreamManager, getBililivePath, utils } from "../index.js";
 import { byte2MB } from "../utils.js";
 import { IDownloader, BililiveRecorderOptions, Segment } from "./IDownloader.js";
 
@@ -94,10 +94,14 @@ class BililiveRecorderCommand extends EventEmitter {
     });
   }
 
-  kill(): void {
+  stop(): void {
     if (this.process) {
       this.process.stdin?.write("q\n");
-      // this.process.kill("SIGTERM");
+    }
+  }
+  kill(): void {
+    if (this.process) {
+      this.process.kill("SIGINT");
     }
   }
   cut(): void {
@@ -116,6 +120,7 @@ export class BililiveDownloader extends EventEmitter implements IDownloader {
   public type = "bililive" as const;
   private command: BililiveRecorderCommand;
   private streamManager: StreamManager;
+  private timeoutChecker: ReturnType<typeof utils.createTimeoutChecker>;
   readonly hasSegment: boolean;
   readonly getSavePath: (data: { startTime: number; title?: string }) => string;
   readonly segment: Segment;
@@ -123,6 +128,7 @@ export class BililiveDownloader extends EventEmitter implements IDownloader {
   readonly disableDanma: boolean = false;
   readonly url: string;
   readonly debugLevel: "none" | "basic" | "verbose" = "none";
+  readonly proxy?: string;
   readonly headers:
     | {
         [key: string]: string | undefined;
@@ -140,6 +146,7 @@ export class BililiveDownloader extends EventEmitter implements IDownloader {
     this.hasSegment = hasSegment;
     this.disableDanma = opts.disableDanma ?? false;
     this.debugLevel = opts.debugLevel ?? "none";
+    this.proxy = opts.proxy;
     let videoFormat: "flv" = "flv";
 
     this.streamManager = new StreamManager(
@@ -151,6 +158,15 @@ export class BililiveDownloader extends EventEmitter implements IDownloader {
       {
         onUpdateLiveInfo: this.onUpdateLiveInfo,
       },
+    );
+    this.timeoutChecker = utils.createTimeoutChecker(
+      () => {
+        this.emit("DebugLog", { type: "error", text: "bililive timeout, killing process" });
+        this.command?.kill();
+        this.onEnd("bililive timeout");
+      },
+      20 * 1000,
+      false,
     );
     this.getSavePath = opts.getSavePath;
     this.inputOptions = [];
@@ -166,8 +182,8 @@ export class BililiveDownloader extends EventEmitter implements IDownloader {
     this.streamManager.on("videoFileCreated", ({ filename, cover, rawFilename, title }) => {
       this.emit("videoFileCreated", { filename, cover, rawFilename, title });
     });
-    this.streamManager.on("videoFileCompleted", ({ filename }) => {
-      this.emit("videoFileCompleted", { filename });
+    this.streamManager.on("videoFileCompleted", (data) => {
+      this.emit("videoFileCompleted", data);
     });
     this.streamManager.on("DebugLog", (data) => {
       this.emit("DebugLog", data);
@@ -175,9 +191,13 @@ export class BililiveDownloader extends EventEmitter implements IDownloader {
   }
 
   createCommand() {
+    this.timeoutChecker?.start();
     const inputOptions = [...this.inputOptions, "--disable-log-file", "true"];
     if (this.debugLevel === "verbose") {
       inputOptions.push("-l", "Debug");
+    }
+    if (this.proxy) {
+      inputOptions.push(...["--proxy", this.proxy]);
     }
 
     if (this.headers) {
@@ -201,6 +221,7 @@ export class BililiveDownloader extends EventEmitter implements IDownloader {
       .on("error", this.onEnd)
       .on("end", () => this.onEnd("finished"))
       .on("stderr", async (stderrLine) => {
+        this.timeoutChecker?.update();
         this.emit("DebugLog", { type: "ffmpeg", text: stderrLine });
         await this.streamManager.handleVideoStarted(stderrLine);
         const info = this.formatLine(stderrLine);
@@ -223,6 +244,12 @@ export class BililiveDownloader extends EventEmitter implements IDownloader {
       time = timeMatch[1];
     }
 
+    const spaceMath = line.match(/下载进度:\s*([\d.]+\s*MB)\s*/);
+    if (spaceMath) {
+      const space = spaceMath[1];
+      time = time ? `${time} ${space}` : space;
+    }
+
     return {
       time,
     };
@@ -237,9 +264,9 @@ export class BililiveDownloader extends EventEmitter implements IDownloader {
   }
 
   public async stop() {
+    this.timeoutChecker?.stop();
     try {
-      // 直接发送SIGINT信号，会导致数据丢失
-      this.command.kill();
+      this.command.stop();
 
       await this.streamManager.handleVideoCompleted();
     } catch (err) {

@@ -3,6 +3,7 @@ dist
 out
 *.log*
 bin
+packages/app/resources/models/*.onnx
 cookies.json
 tsconfig.tsbuildinfo
 lib
@@ -14,3 +15,7 @@ packages/CLI/config.json
 
 docs/.vitepress/dist
 docs/.vitepress/cache
+docs/.vitepress/.temp
+
+.DS_Store
+/BUGS.local.md

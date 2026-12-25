@@ -10,9 +10,9 @@ export * from "./common.js";
 export * from "./recorder.js";
 export * from "./manager.js";
 export * from "./cache.js";
-export * from "./record_extra_data_controller.js";
 export * from "./downloader/FFmpegDownloader.js";
 export { createDownloader } from "./downloader/index.js";
+export type { VideoFileCreatedPayload } from "./downloader/IDownloader.js";
 export { checkTitleKeywordsWhileRecording, checkTitleKeywordsBeforeRecord } from "./utils.js";
 export { utils };
 
@@ -46,11 +46,13 @@ export function defaultToJSON<E extends AnyObject>(
       "segment",
       "saveSCDanma",
       "saveCover",
+      "convert2Mp4",
       "saveGiftDanma",
       "disableProvideCommentsWhenRecording",
       "liveInfo",
       "uid",
       "titleKeywords",
+      "segmentOnTitleChange",
       // "recordHandle",
     ]),
   };

@@ -24,7 +24,7 @@
       <n-icon size="24" class="pointer icon cut-add-segment" title="添加片段" @click="addCut">
         <PlusOutlined></PlusOutlined>
       </n-icon>
-      <n-icon size="24" class="pointer icon" title="删除片段(del)" @click="deleteCut">
+      <n-icon size="24" class="pointer icon" title="删除片段(del)" @click="deleteCut()">
         <MinusOutlined></MinusOutlined>
       </n-icon>
       <n-icon
@@ -53,6 +53,7 @@
         <ul>
           <li>I 在当前时间开始当前片段</li>
           <li>O 在当前时间结束当前片段</li>
+          <li>F2 重命名</li>
           <li>up 上一个片段</li>
           <li>down 下一个片段</li>
           <li>del 删除片段</li>
@@ -66,13 +67,16 @@
           <li>ctrl+z 撤销</li>
           <li>ctrl+shift+z 重做</li>
           <li>ctrl+k 切换弹幕搜索</li>
+          <li>j 减速</li>
+          <li>k 暂停</li>
+          <li>l 加速</li>
         </ul>
       </Tip>
     </div>
 
-    <div class="view">
+    <div ref="segmentListRef" class="view">
       <div
-        v-for="cut in cuts"
+        v-for="(cut, cutIndex) in cuts"
         :key="cut.id"
         class="cut"
         role="button"
@@ -83,12 +87,18 @@
         :style="{
           '--active-border-color': generateDistinctColor(cut.index, true),
         }"
-        @click="selectCut(cut.id)"
+        @click="handleSelectCut(cut.id)"
         @dblclick="navVideo(cut.start)"
         @contextmenu.prevent="showContextMenu($event, cut)"
       >
-        <div class="time">
-          {{ secondsToTimemark(cut.start) }}-<span>{{ secondsToTimemark(cut.end) }}</span>
+        <div class="cut-header">
+          <div class="time">
+            {{ secondsToTimemark(cut.start) }}-<span>{{ secondsToTimemark(cut.end) }}</span>
+          </div>
+          <n-spin :size="18" class="loading" style="--n-size: 18px" v-if="cut.loading" />
+          <span class="segment-index" :aria-label="`片段 ${cutIndex + 1}`">
+            {{ cutIndex + 1 }}
+          </span>
         </div>
         <div class="name" style="color: skyblue">{{ cut.name }}</div>
         <div v-if="cut.end" class="duration">
@@ -130,6 +140,35 @@
     </template>
   </n-modal>
 
+  <n-modal
+    v-model:show="songRecognizeVisible"
+    preset="dialog"
+    title="歌曲识别"
+    :show-icon="false"
+    :mask-closable="false"
+  >
+    <n-radio-group v-model:value="songRecognizeMode" name="song-recognize-mode">
+      <n-space vertical :size="16">
+        <div>
+          <n-radio value="lyrics">识别歌名和歌词</n-radio>
+          <div style="margin: 4px 0 0 24px">
+            <n-text depth="3">使用 ASR 和 LLM 识别，再由 LLM 优化歌词并生成字幕。</n-text>
+          </div>
+        </div>
+        <div>
+          <n-radio value="name">仅识别歌名</n-radio>
+          <div style="margin: 4px 0 0 24px">
+            <n-text depth="3">优先使用 Shazam，失败后使用 ASR 和 LLM 识别。</n-text>
+          </div>
+        </div>
+      </n-space>
+    </n-radio-group>
+    <template #action>
+      <n-button @click="songRecognizeVisible = false">取消</n-button>
+      <n-button type="primary" @click="confirmSongRecognize">开始识别</n-button>
+    </template>
+  </n-modal>
+
   <SearchPopover
     v-model:visible="searchDanmuVisible"
     :file="props.files.originDanmuPath"
@@ -155,8 +194,9 @@
 <script setup lang="ts">
 import { useThemeStore } from "@renderer/stores/theme";
 import SearchPopover from "./SearchPopover.vue";
+import { scrollSegmentIntoView } from "../composables/segmentScroll";
 import { secondsToTimemark } from "@renderer/utils";
-import { useSegmentStore } from "@renderer/stores";
+import { useSegmentStore, useSubtitles, useAppConfig } from "@renderer/stores";
 import {
   RadioButtonOffSharp,
   CheckmarkCircleOutline,
@@ -164,17 +204,24 @@ import {
   Search as SearchIcon,
   PlayCircleOutline,
 } from "@vicons/ionicons5";
-import { MinusOutlined, PlusOutlined } from "@vicons/material";
-import { Delete24Regular } from "@vicons/fluent";
+import { MinusOutlined, PlusOutlined, SubtitlesOutlined } from "@vicons/material";
+import {
+  Delete24Regular,
+  MusicNote220Regular,
+  Cut20Regular,
+  ToggleLeft24Regular,
+} from "@vicons/fluent";
 import { generateDistinctColor } from "@renderer/utils";
+import { aiApi } from "@renderer/apis";
+import { useConfirm } from "@renderer/hooks";
 
 import hotkeys from "hotkeys-js";
 import { useDraggable, useEventListener, useWindowSize } from "@vueuse/core";
 import ContextMenu from "@imengyu/vue3-context-menu";
 import { NIcon } from "naive-ui";
 
-import type ArtplayerType from "artplayer";
-import type { DanmuItem } from "@biliLive-tools/types";
+import type VideoPlayer from "./components/VideoPlayer.vue";
+import type { DanmuItem, SongRecognizeMode } from "@biliLive-tools/types";
 import type { Segment } from "@renderer/stores";
 
 onActivated(() => {
@@ -230,10 +277,15 @@ const props = withDefaults(defineProps<Props>(), {
   danmaList: () => [],
 });
 
+const emits = defineEmits<{
+  (event: "export-upload", segment: Segment): void;
+}>();
+
 const el = ref<HTMLElement | null>(null);
 
 const { width, height } = useWindowSize();
 const notice = useNotification();
+const confirm = useConfirm();
 const { x, y, style } = useDraggable(el, {
   initialValue: { x: width.value - 100, y: height.value - 40 },
 });
@@ -243,10 +295,38 @@ useEventListener(window, "resize", () => {
   y.value = height.value - 40;
 });
 
-const videoInstance = inject("videoInstance") as Ref<ArtplayerType>;
+const videoInstance = inject("videoInstance") as Ref<InstanceType<typeof VideoPlayer>>;
+const { appConfig } = storeToRefs(useAppConfig());
 
-const { cuts } = storeToRefs(useSegmentStore());
-const { addSegment, removeSegment, updateSegment, toggleSegment } = useSegmentStore();
+const segmentStore = useSegmentStore();
+const { cuts, selectCutId } = storeToRefs(segmentStore);
+const segmentListRef = ref<HTMLElement | null>(null);
+
+// 监听选择动作，重复点击同一波形片段也能重新定位到列表中的对应项。
+// Pinia 会随当前组件卸载自动移除此订阅。
+segmentStore.$onAction(({ name, after }) => {
+  if (name !== "selectCut") return;
+  after(async () => {
+    await nextTick();
+    const list = segmentListRef.value;
+    const container = list?.closest<HTMLElement>(".segment-list-container");
+    const selected = list?.querySelector<HTMLElement>(".cut.selected");
+    if (container && selected) scrollSegmentIntoView(container, selected);
+  });
+});
+
+const subtitleStore = useSubtitles();
+const {
+  addSegment,
+  removeSegment,
+  updateSegment,
+  toggleSegment,
+  selectCut,
+  insertSegmentAfter,
+  mergeForward,
+  mergeBackward,
+  getCombinedLyrics,
+} = useSegmentStore();
 
 const toggleChecked = (id: string) => {
   toggleSegment(id);
@@ -254,7 +334,6 @@ const toggleChecked = (id: string) => {
 // 编辑片段名称
 const cutEditVisible = ref(false);
 const tempCutName = ref("");
-const selectCutId = ref<string | null>(null);
 
 /**
  * 编辑片段名称
@@ -298,8 +377,8 @@ const navVideo = (start: number) => {
  * 选择片段
  * @param id 片段ID
  */
-const selectCut = (id: string) => {
-  selectCutId.value = id;
+const handleSelectCut = (id: string) => {
+  selectCut(id);
 };
 
 /**
@@ -328,24 +407,18 @@ const addCut = (iOptions: { start?: number; end?: number; name?: string; id?: st
   }
   addSegment(options as any);
   console.log("cuts", cuts.value);
-  if (cuts.value.length > 0) {
-    selectCutId.value = cuts.value[cuts.value.length - 1].id;
-  }
 };
 
 /**
  * 删除片段
  */
-const deleteCut = () => {
-  if (!selectCutId.value) {
+const deleteCut = (id?: string) => {
+  const segmentId = id || selectCutId.value;
+  if (!segmentId) {
     return;
   }
-  removeSegment(selectCutId.value);
-  if (cuts.value.length > 0) {
-    selectCutId.value = cuts.value[cuts.value.length - 1].id;
-  } else {
-    selectCutId.value = null;
-  }
+  removeSegment(segmentId);
+  resetSubtitle();
 };
 
 /**
@@ -419,11 +492,272 @@ const searchDanmu = () => {
   searchDanmuVisible.value = !searchDanmuVisible.value;
 };
 
+/**
+ * 向前合并
+ * @param segment 要合并的片段
+ */
+const handleMergeForward = (segment: Segment) => {
+  if (segment.loading) {
+    notice.warning({
+      title: "片段正在处理，无法合并",
+      duration: 2000,
+    });
+    return;
+  }
+
+  const currentIndex = cuts.value.findIndex((s) => s.id === segment.id);
+  if (currentIndex <= 0) {
+    notice.warning({
+      title: "第一个片段无法向前合并",
+      duration: 2000,
+    });
+    return;
+  }
+
+  const success = mergeForward(segment.id);
+  resetSubtitle();
+  if (success) {
+    notice.success({
+      title: "合并成功",
+      duration: 1500,
+    });
+  }
+};
+
+/**
+ * 向后合并
+ * @param segment 要合并的片段
+ */
+const handleMergeBackward = (segment: Segment) => {
+  if (segment.loading) {
+    notice.warning({
+      title: "片段正在处理，无法合并",
+      duration: 2000,
+    });
+    return;
+  }
+
+  const currentIndex = cuts.value.findIndex((s) => s.id === segment.id);
+  if (currentIndex === -1 || currentIndex >= cuts.value.length - 1) {
+    notice.warning({
+      title: "最后一个片段无法向后合并",
+      duration: 2000,
+    });
+    return;
+  }
+
+  const success = mergeBackward(segment.id);
+  resetSubtitle();
+  if (success) {
+    notice.success({
+      title: "合并成功",
+      duration: 1500,
+    });
+  }
+};
+
+/**
+ * 切割片段
+ * @param segment 要切割的片段
+ */
+const splitSegment = (segment: Segment) => {
+  if (!videoInstance.value) return;
+  if (segment.loading) {
+    notice.warning({
+      title: "片段正在处理，无法切割",
+      duration: 2000,
+    });
+    return;
+  }
+
+  const currentTime = videoInstance.value.currentTime;
+
+  // 判断当前时间点是否在segment中
+  if (currentTime <= segment.start || currentTime >= segment.end!) {
+    notice.warning({
+      title: "当前时间点不在该片段范围内",
+      duration: 2000,
+    });
+    return;
+  }
+
+  // 设置当前segment的结束时间为当前时间
+  updateSegment(segment.id, { end: currentTime });
+
+  // 在当前segment后面插入新的segment
+  insertSegmentAfter(segment.id, {
+    start: currentTime,
+    end: segment.end,
+    name: segment.name ? `${segment.name}-2` : "",
+    checked: segment.checked,
+  });
+};
+
 function renderIcon(icon: Component) {
   // 高度和宽度22px
   return () =>
     h(NIcon, { style: { fontSize: "17px", "font-size": "17px" } }, { default: () => h(icon) });
 }
+
+const resetSubtitle = () => {
+  const combinedLyrics = getCombinedLyrics();
+  videoInstance.value.artplayerPluginSubtitle.setContent(combinedLyrics, "srt");
+};
+
+const songRecognizeVisible = ref(false);
+const songRecognizeMode = ref<SongRecognizeMode>("lyrics");
+const songRecognizeSegmentId = ref<string | null>(null);
+
+const songRecognize = (segment: Segment) => {
+  if (!props.files.originVideoPath) {
+    notice.error({
+      title: "请先加载视频文件",
+      duration: 1000,
+    });
+    return;
+  }
+  if (segment.loading) {
+    notice.warning({
+      title: "片段正在处理，请稍后再试",
+      duration: 2000,
+    });
+    return;
+  }
+  songRecognizeSegmentId.value = segment.id;
+  songRecognizeVisible.value = true;
+};
+
+const confirmSongRecognize = async () => {
+  const segment = cuts.value.find((cut) => cut.id === songRecognizeSegmentId.value);
+  if (!segment || segment.loading) return;
+  if (!props.files.originVideoPath) {
+    notice.error({ title: "请先加载视频文件", duration: 1000 });
+    return;
+  }
+  if (segment.end == null || segment.end <= segment.start) {
+    notice.error({ title: "请先设置有效的片段时间范围", duration: 2000 });
+    return;
+  }
+  const mode = songRecognizeMode.value;
+  songRecognizeVisible.value = false;
+
+  try {
+    updateSegment(segment.id, { loading: true }, true);
+
+    const data = await aiApi.songRecognize(
+      props.files.originVideoPath!,
+      segment.start,
+      segment.end!,
+      mode,
+    );
+
+    if (data?.name) {
+      updateSegment(segment.id, { name: data.name });
+      if (mode === "lyrics" && data.lyrics !== undefined) {
+        subtitleStore.setForSegment(segment.id, data.lyrics);
+        resetSubtitle();
+      }
+      notice.success({
+        title: `歌曲识别成功：${data.name}`,
+        duration: 3000,
+      });
+    } else {
+      notice.warning({
+        title: `识别失败`,
+        duration: 3000,
+      });
+    }
+  } catch (error: any) {
+    notice.error({
+      title: "歌曲识别失败",
+      content: error.message || error.error || "未知错误",
+      duration: 5000,
+    });
+  } finally {
+    updateSegment(segment.id, { loading: false }, true);
+  }
+};
+
+/**
+ * 字幕识别
+ * @param segment 要识别的片段
+ */
+const subtitleRecognizeHandler = async (segment: Segment) => {
+  if (!props.files.originVideoPath) {
+    notice.error({
+      title: "请先加载视频文件",
+      duration: 1000,
+    });
+    return;
+  }
+
+  // 获取配置（尝试获取，如果失败则使用默认值）
+  let modelId: string | undefined = undefined;
+
+  const config = appConfig.value;
+  modelId = config?.ai?.subtitleRecognize?.modelId;
+  if (!modelId) {
+    notice.error({
+      title: "请先在设置中配置字幕识别模型",
+      duration: 3000,
+    });
+    return;
+  }
+
+  if (modelId === "bcut" && segment.end! - segment.start > 60 * 20) {
+    notice.error({
+      title: "当前模型不适合识别超过20分钟的片段，请先切割片段",
+      duration: 3000,
+    });
+    return;
+  }
+
+  const [status] = await confirm.warning({
+    content: `此功能使用AI对片段进行字幕识别。\n\n识别范围：${segment.start.toFixed(2)}s - ${segment.end?.toFixed(2)}s`,
+    showCheckbox: true,
+    showAgainKey: "videoSubtitleRecognizeWarning",
+  });
+  if (!status) return;
+
+  try {
+    updateSegment(segment.id, { loading: true }, true);
+
+    // 调用字幕识别 API
+    const data = await aiApi.subtitleRecognize(
+      props.files.originVideoPath!,
+      segment.start,
+      segment.end!,
+      modelId,
+      {
+        offset: segment.start,
+      },
+    );
+    subtitleStore.setForSegment(segment.id, data.srt || "");
+
+    resetSubtitle();
+
+    if (data.srt) {
+      notice.success({
+        title: "字幕识别成功",
+        duration: 3000,
+      });
+    } else {
+      notice.warning({
+        title: "未能识别出字幕",
+        duration: 3000,
+      });
+    }
+  } catch (error: any) {
+    notice.error({
+      title: "字幕识别失败",
+      content: error.message || error.error || "未知错误",
+      duration: 5000,
+    });
+  } finally {
+    updateSegment(segment.id, { loading: false }, true);
+  }
+};
+
 const themeStore = useThemeStore();
 const showContextMenu = (e: MouseEvent, segment: Segment) => {
   //这个函数与 this.$contextmenu 一致
@@ -453,14 +787,60 @@ const showContextMenu = (e: MouseEvent, segment: Segment) => {
       {
         label: "删除",
         onClick: () => {
-          removeSegment(segment.id);
+          deleteCut(segment.id);
         },
         icon: renderIcon(Delete24Regular),
       },
       {
         label: "切换状态",
+        icon: renderIcon(ToggleLeft24Regular),
         onClick: () => {
           toggleChecked(segment.id);
+        },
+      },
+      {
+        label: "切割",
+        icon: renderIcon(Cut20Regular),
+        onClick: () => {
+          splitSegment(segment);
+        },
+      },
+      {
+        label: "向前合并",
+        onClick: () => {
+          handleMergeForward(segment);
+        },
+      },
+      {
+        label: "向后合并",
+        onClick: () => {
+          handleMergeBackward(segment);
+        },
+      },
+      {
+        label: "字幕",
+        icon: renderIcon(SubtitlesOutlined),
+        children: [
+          {
+            label: "歌曲识别",
+            icon: renderIcon(MusicNote220Regular),
+            onClick: async () => {
+              songRecognize(segment);
+            },
+          },
+          {
+            label: "字幕识别",
+            icon: renderIcon(SubtitlesOutlined),
+            onClick: async () => {
+              subtitleRecognizeHandler(segment);
+            },
+          },
+        ],
+      },
+      {
+        label: "导出",
+        onClick: () => {
+          emits("export-upload", segment);
         },
       },
     ],
@@ -474,7 +854,7 @@ const showContextMenu = (e: MouseEvent, segment: Segment) => {
 
   .view {
     // max-height: calc(100vh - 100px);
-    min-width: 210px;
+    // min-width: 210px;
     overflow: auto;
   }
   .btns {
@@ -497,7 +877,8 @@ const showContextMenu = (e: MouseEvent, segment: Segment) => {
     }
   }
   .cut {
-    border: 2px solid rgba(204, 204, 204, 0.5);
+    --cut-border-color: rgba(204, 204, 204, 0.5);
+    border: 2px solid var(--cut-border-color);
     border-radius: 4px;
     padding: 4px 6px;
     margin-bottom: 6px;
@@ -508,7 +889,7 @@ const showContextMenu = (e: MouseEvent, segment: Segment) => {
       opacity: 1;
     }
     &.selected {
-      border-color: var(--active-border-color);
+      --cut-border-color: var(--active-border-color);
       border-width: 2px;
     }
     &:hover {
@@ -519,7 +900,28 @@ const showContextMenu = (e: MouseEvent, segment: Segment) => {
         display: block;
       }
     }
+    .cut-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
     .time {
+      flex: 1;
+      min-width: 0;
+    }
+    .segment-index {
+      display: inline-flex;
+      flex-shrink: 0;
+      justify-content: center;
+      min-width: 1.5em;
+      padding: 0 4px;
+      color: #fff;
+      background-color: var(--cut-border-color);
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.5;
     }
     .name {
     }
@@ -538,6 +940,9 @@ const showContextMenu = (e: MouseEvent, segment: Segment) => {
       position: absolute;
       right: 24px;
       bottom: 0px;
+    }
+    .loading {
+      flex-shrink: 0;
     }
   }
 }

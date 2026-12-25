@@ -1,6 +1,7 @@
 import path from "node:path";
 import fs from "fs-extra";
 import Router from "@koa/router";
+import { parseSync, stringifySync, type NodeList } from "subtitle";
 
 import {
   handleStartTask,
@@ -17,43 +18,83 @@ import {
 import { convertXml2Ass } from "@biliLive-tools/shared/task/danmu.js";
 import {
   mergeVideos,
+  VideoMergeOutputConflictError,
   transcode,
   burn,
   readVideoMeta,
   cut,
   checkMergeVideos,
-  extractAudio,
 } from "@biliLive-tools/shared/task/video.js";
 import { biliApi, validateBiliupConfig } from "@biliLive-tools/shared/task/bili.js";
+import log from "@biliLive-tools/shared/utils/log.js";
 import {
   trashItem,
-  calculateFileQuickHash,
+  parseSavePath,
+  uuid,
   getTempPath,
+  timemarkToSeconds,
 } from "@biliLive-tools/shared/utils/index.js";
 import {
   testVirtualRecordConfig,
   executeVirtualRecordConfig,
 } from "@biliLive-tools/shared/task/virtualRecord.js";
 import { flvRepair } from "@biliLive-tools/shared/task/flvRepair.js";
-import { generateAudioWaveform } from "@biliLive-tools/shared/task/audiowaveform.js";
+import { generateWaveformData } from "@biliLive-tools/shared/task/audiowaveform.js";
+import { musicDetect } from "@biliLive-tools/shared/musicDetector/index.js";
 import { fileCache, appConfig } from "../index.js";
 
 import type { DanmuPreset, DanmaOptions } from "@biliLive-tools/types";
+import type { MusicDetectionConfig as DetectionConfig } from "@biliLive-tools/types/musicDetection.js";
 
 const router = new Router({
   prefix: "/task",
 });
 
+const getSingleQueryValue = (value: string | string[] | undefined) => {
+  if (Array.isArray(value)) {
+    return value[0];
+  }
+  return value;
+};
+
 router.get("/", async (ctx) => {
-  const type = ctx.query.type;
+  const type = getSingleQueryValue(ctx.request.query.type);
+  const status = getSingleQueryValue(ctx.request.query.status);
+  const page = getSingleQueryValue(ctx.request.query.page);
+  const pageSize = getSingleQueryValue(ctx.request.query.pageSize);
   let data = handleListTask();
   if (type) {
     data = data.filter((item) => item.type === type);
   }
+  if (status) {
+    data = data.filter((item) => item.status === status);
+  }
+
+  const currentPage = page ? Number(page) : 1;
+  const currentPageSize = pageSize ? Number(pageSize) : data.length || 1;
+  if (!Number.isInteger(currentPage) || currentPage < 1) {
+    ctx.status = 400;
+    ctx.body = "page must be a positive integer";
+    return;
+  }
+  if (!Number.isInteger(currentPageSize) || currentPageSize < 1) {
+    ctx.status = 400;
+    ctx.body = "pageSize must be a positive integer";
+    return;
+  }
+
+  const total = data.length;
+  const start = (currentPage - 1) * currentPageSize;
+  const list = data.slice(start, start + currentPageSize);
 
   ctx.body = {
-    list: data,
+    list,
     runningTaskNum: data.filter((item) => item.status === "running").length,
+    pagination: {
+      total,
+      page: currentPage,
+      pageSize: currentPageSize,
+    },
   };
 });
 
@@ -217,11 +258,17 @@ router.post("/mergeVideo", async (ctx) => {
     return;
   }
 
-  const task = await mergeVideos(inputVideos, {
-    ...options,
-    removeOrigin: false,
-  });
-  ctx.body = { taskId: task.taskId };
+  try {
+    const task = await mergeVideos(inputVideos, {
+      ...options,
+      removeOrigin: false,
+    });
+    ctx.body = { taskId: task.taskId };
+  } catch (error) {
+    if (!(error instanceof VideoMergeOutputConflictError)) throw error;
+    ctx.status = 400;
+    ctx.body = error.message;
+  }
 });
 
 router.post("/transcode", async (ctx) => {
@@ -258,9 +305,10 @@ router.post("/transcode", async (ctx) => {
  */
 router.post("/burn", async (ctx) => {
   const { files, output, options } = ctx.request.body as any;
+  const uploadOptions = options?.uploadOptions;
 
-  if (options?.uploadOptions?.upload && !options?.uploadOptions?.aid) {
-    const [status, msg] = validateBiliupConfig(options?.uploadOptions?.config || {});
+  if (uploadOptions?.upload && !uploadOptions.aid) {
+    const [status, msg] = validateBiliupConfig(uploadOptions.config || {});
     if (!status) {
       ctx.status = 400;
       ctx.body = msg;
@@ -269,15 +317,21 @@ router.post("/burn", async (ctx) => {
   }
   const task = await burn(files, output, options);
 
-  if (options?.uploadOptions?.upload) {
-    task.on("task-end", () => {
-      const aid = options?.uploadOptions?.aid;
-      const uid = options?.uploadOptions?.uid;
-      const file = options?.uploadOptions?.filePath;
-      if (aid) {
-        biliApi.editMedia(aid as number, [file], options?.uploadOptions?.config, uid);
-      } else {
-        biliApi.addMedia([file], options?.uploadOptions?.config, uid);
+  if (uploadOptions?.upload) {
+    const { aid, uid, config, removeOriginAfterUploadCheck } = uploadOptions;
+    const extraOptions = {
+      afterUploadDeletAction: removeOriginAfterUploadCheck === true ? "deleteAfterCheck" : "none",
+    } as const;
+    task.on("task-end", async () => {
+      if (!task.output) return;
+      try {
+        if (aid) {
+          await biliApi.editMedia(aid, [task.output], config, uid, extraOptions);
+        } else {
+          await biliApi.addMedia([task.output], config, uid, extraOptions);
+        }
+      } catch (error) {
+        log.error("压制完成后创建投稿任务失败", error);
       }
     });
   }
@@ -296,13 +350,96 @@ router.post("/flvRepair", async (ctx) => {
   ctx.body = { taskId: task.taskId };
 });
 
+function clipSubtitles(nodes: NodeList, start: number, end: number, timeline: "video" | "segment") {
+  const startMs = Math.round(start * 1000);
+  const endMs = Math.round(end * 1000);
+  const offset = timeline === "segment" ? startMs : 0;
+  const clipped: NodeList = [];
+  for (const node of nodes) {
+    if (node.type !== "cue") continue;
+    const from = Math.max(node.data.start, startMs);
+    const to = Math.min(node.data.end, endMs);
+    if (from < to) {
+      clipped.push({
+        ...node,
+        data: { ...node.data, start: from - offset, end: to - offset },
+      });
+    }
+  }
+  return clipped;
+}
+
 /**
  * 切片
  */
 router.post("/cut", async (ctx) => {
   const { files, output, options, ffmpegOptions } = ctx.request.body as any;
-  const task = await cut(files, output, ffmpegOptions, options);
+
+  if (options?.uploadOptions?.upload) {
+    const [status, msg] = validateBiliupConfig(options?.uploadOptions?.config || {});
+    if (!status) {
+      ctx.status = 400;
+      ctx.body = msg;
+      return;
+    }
+  }
+
+  // 处理srt字幕切割
+  const srtContent = files.srtContent;
+  let subtitlePath: string | undefined;
+  if (srtContent && typeof srtContent === "string") {
+    const start = timemarkToSeconds(ffmpegOptions.ss || "0");
+    const end = ffmpegOptions.to ? timemarkToSeconds(ffmpegOptions.to) : Infinity;
+    // 压制时 FFmpeg 使用 -copyts，字幕沿用原视频时间轴。
+    const segmentNodes = clipSubtitles(parseSync(srtContent), start, end, "video");
+    if (segmentNodes.length !== 0) {
+      subtitlePath = path.join(getTempPath(), `${uuid()}.srt`);
+      await fs.writeFile(subtitlePath, stringifySync(segmentNodes, { format: "SRT" }), "utf-8");
+    }
+  }
+  const task = await cut({ ...files, subtitlePath }, output, ffmpegOptions, {
+    ...options,
+    removeSubtitle: true,
+  });
+
+  if (options?.uploadOptions?.upload) {
+    task.on("task-end", () => {
+      const uid = options?.uploadOptions?.uid;
+      const file = options?.uploadOptions?.filePath;
+      biliApi.addMedia([file], options?.uploadOptions?.config, uid);
+    });
+  }
+
   ctx.body = { taskId: task.taskId };
+});
+
+/**
+ * 字幕分割
+ * 输入：srt字幕内容
+ */
+router.post("/cutSubtitle", async (ctx) => {
+  const data = ctx.request.body as {
+    srtContent: string;
+    segments: { start: number; end: number; name: string }[];
+    saveType: 1 | 2;
+    savePath: string;
+    videoPath: string;
+  };
+  const nodeList = parseSync(data.srtContent);
+
+  let savePath = await parseSavePath(data.videoPath, {
+    saveType: data.saveType,
+    savePath: data.savePath,
+  });
+  for (const segment of data.segments) {
+    const { start, end, name } = segment;
+    const output = path.join(savePath, name) + ".srt";
+    const segmentNodes = clipSubtitles(nodeList, start, end, "segment");
+    if (segmentNodes.length === 0) continue;
+    const srtContent = stringifySync(segmentNodes, { format: "SRT" });
+    await fs.writeFile(output, srtContent, "utf-8");
+  }
+  ctx.body = "success";
 });
 
 router.post("/addExtraVideoTask", async (ctx) => {
@@ -311,7 +448,7 @@ router.post("/addExtraVideoTask", async (ctx) => {
     filePath: string;
     partName: string;
   };
-  biliApi.addExtraVideoTask(taskId, filePath, partName);
+  await biliApi.addExtraVideoTask(taskId, filePath, partName);
   ctx.body = { code: 0 };
 });
 
@@ -320,7 +457,7 @@ router.post("/editVideoPartName", async (ctx) => {
     taskId: string;
     partName: string;
   };
-  biliApi.editVideoPartName(taskId, partName);
+  await biliApi.editVideoPartName(taskId, partName);
   ctx.body = { code: 0 };
 });
 
@@ -449,6 +586,9 @@ router.post("/executeVirtualRecord", async (ctx) => {
   }
 });
 
+/**
+ * 生成waveform数据
+ */
 router.post("/extractPeaks", async (ctx) => {
   const { input } = ctx.request.body as {
     input: string;
@@ -459,49 +599,32 @@ router.post("/extractPeaks", async (ctx) => {
     return;
   }
 
-  // 计算文件快速哈希值作为文件名
-  const fileHash = await calculateFileQuickHash(input);
-  const cachePath = getTempPath();
-  const outputVideoName = `cut_${fileHash}.wav`;
-  const outputPeakName = `peaks_${fileHash}.json`;
-  const outputPeakPath = path.join(cachePath, outputPeakName);
+  const outputPeakPath = await generateWaveformData(input);
+  const data = await fs.readJSON(outputPeakPath);
+  const config = appConfig.get("videoCut");
+  if (!config.cacheWaveform) {
+    fs.remove(outputPeakPath);
+  }
+  ctx.body = { output: data };
+});
 
-  if (await fs.pathExists(outputPeakPath)) {
-    const cachedData = await fs.readJSON(outputPeakPath);
-    ctx.body = { output: cachedData };
+/**
+ * 分析波形数据，主要用于检测唱歌边界点
+ */
+router.post("/analyzerWaveform", async (ctx) => {
+  const { input, config } = ctx.request.body as {
+    input: string;
+    config?: Partial<DetectionConfig>;
+  };
+  if (!input) {
+    ctx.status = 400;
+    ctx.body = "input is required";
     return;
   }
 
-  const task = await extractAudio(input, outputVideoName, {
-    saveType: 2,
-    savePath: cachePath,
-    autoRun: true,
-    addQueue: false,
-  });
-  const outputFile: string = await new Promise((resolve, reject) => {
-    task.on("task-end", () => {
-      resolve(task.output as string);
-    });
-    task.on("task-error", (err) => {
-      reject(err);
-    });
-  });
+  const data = await musicDetect(input, config || {});
 
-  try {
-    await generateAudioWaveform(outputFile, outputPeakPath);
-    const data = await fs.readJSON(outputPeakPath);
-
-    const config = appConfig.get("videoCut");
-    if (!config.cacheWaveform) {
-      fs.remove(outputPeakPath);
-    }
-    fs.remove(outputFile);
-
-    ctx.body = { output: data };
-  } catch (error) {
-    ctx.status = 500;
-    ctx.body = error instanceof Error ? error.message : "Internal server error";
-  }
+  ctx.body = { output: data };
 });
 
 export default router;

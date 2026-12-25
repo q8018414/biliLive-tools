@@ -29,6 +29,32 @@ manager.addRecorder({
 manager.startCheckLoop();
 ```
 
+## 独立订阅弹幕
+
+可以在未录制时订阅斗鱼弹幕。每次订阅使用独立连接，不受录制弹幕设置影响；结束订阅时调用返回的函数。
+
+```ts
+import { createRecorderManager } from "@bililive-tools/manager";
+import { provider } from "@bililive-tools/douyu-recorder";
+
+const manager = createRecorderManager({ providers: [provider] });
+const recorder = manager.addRecorder({
+  providerId: provider.id,
+  channelId: "74751",
+  quality: 0,
+  streamPriorities: [],
+  sourcePriorities: [],
+  disableAutoCheck: true,
+});
+
+if (!recorder.subscribeComments) throw new Error("此录制器不支持独立订阅弹幕");
+const unsubscribe = await recorder.subscribeComments((message) => {
+  console.log(message.type, message);
+});
+
+unsubscribe();
+```
+
 ## 参数
 
 ```ts
@@ -40,6 +66,9 @@ interface Options {
   streamPriorities: []; // 废弃
   sourcePriorities: []; // 废弃
   disableAutoCheck?: boolean; // 为 true 时 manager 将跳过自动检查
+  api: "auto" | "newAPI" | "oldAPI"; // 仅有newAPI支持hevc
+  auth?: string; // 斗鱼 Cookie
+  codecName?: CodecName; // 见 CodecName 参数
   segment?: number | string; // 分段参数，单位分钟，如果以"B","KB","MB","GB"结尾，会尝试使用文件大小分段，仅推荐在使用mesio录制引擎时使用
   titleKeywords?: string; // 禁止录制的标题关键字，英文逗号分开多个
   disableProvideCommentsWhenRecording?: boolean; // 禁用弹幕录制
@@ -92,6 +121,16 @@ const { id } = await provider.resolveChannelInfoFromURL(url);
 | 线路6  | ali-h5    |
 | 线路7  | hw-h5     |
 | 线路13 | hs-h5     |
+
+### CodecName
+
+用于控制使用avc还是hevc
+
+| 解释         | 值   |
+| ------------ | ---- |
+| 等于avc      | auto |
+| 优先使用avc  | avc  |
+| 优先使用hevc | hevc |
 
 # 协议
 

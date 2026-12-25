@@ -3,29 +3,20 @@
   <div>
     <div class="flex justify-center column align-center" style="margin-bottom: 20px">
       <div class="flex" style="gap: 10px">
-        <n-button title="仅供参考，以实际渲染为主！" @click="preview"> 预览 </n-button>
-        <n-button
-          type="primary"
-          style="display: none"
-          title="某些情况下你可能需要这个功能"
-          @click="sendToWebhook"
-        >
-          发送至webhook
-        </n-button>
-        <n-button type="primary" @click="handleConvert" title="启动！(ctrl+enter)">
-          启动！
-        </n-button>
+        <n-button title="仅供参考，以实际渲染为主！" @click="handlePreview"> 预览 </n-button>
+        <n-button type="primary" @click="handleStart" title="启动！(ctrl+enter)"> 启动！ </n-button>
         <!-- <n-button type="primary" @click="hotProgressConvert"> 测试高能弹幕进度条生成 </n-button> -->
       </div>
     </div>
 
     <FileArea
       v-model="fileList"
+      class="home-file-area"
       :extensions="['flv', 'mp4', 'ass', 'xml', 'm4s', 'ts', 'mkv']"
       desc="将视频和弹幕压制到一个文件中，请选择视频以及弹幕文件，如果为xml将自动转换为ass"
       :max="2"
     ></FileArea>
-    <n-tabs type="segment" style="margin-top: 10px" class="tabs">
+    <n-tabs v-model:value="activeTab" type="segment" style="margin-top: 10px" class="tabs">
       <n-tab-pane name="common-setting" tab="基础设置" display-directive="show:lazy">
         <div class="flex column">
           <div></div>
@@ -41,49 +32,43 @@
                 v-model:checked="clientOptions.removeOriginAfterUploadCheck"
                 style="margin-left: 10px"
               >
-                审核后通过删除源文件
+                审核通过后删除源文件
               </n-checkbox>
             </template>
 
             <div
               v-if="clientOptions.hotProgress"
-              style="display: flex; gap: 20px; align-items: center; margin-top: 20px"
+              style="display: flex; gap: 10px; align-items: center; margin-top: 20px"
             >
-              <div>
+              <div style="flex-basis: 140px; min-width: 120px">
                 采样间隔
                 <n-input-number
                   v-model:value="clientOptions.hotProgressSample"
                   placeholder="单位秒"
                   min="1"
-                  style="width: 140px"
+                  style="width: 100%"
                 >
                   <template #suffix> 秒 </template></n-input-number
                 >
               </div>
-              <div>
+              <div style="flex-basis: 140px; min-width: 120px">
                 高度
                 <n-input-number
                   v-model:value="clientOptions.hotProgressHeight"
                   placeholder="单位像素"
                   min="10"
-                  style="width: 140px"
+                  style="width: 100%"
                 >
                   <template #suffix> 像素 </template></n-input-number
                 >
               </div>
-              <div>
+              <div style="width: 140px">
                 <div>默认颜色</div>
-                <n-color-picker
-                  v-model:value="clientOptions.hotProgressColor"
-                  style="width: 140px"
-                />
+                <n-color-picker v-model:value="clientOptions.hotProgressColor" />
               </div>
-              <div>
+              <div style="width: 140px">
                 <div>覆盖颜色</div>
-                <n-color-picker
-                  v-model:value="clientOptions.hotProgressFillColor"
-                  style="width: 140px"
-                />
+                <n-color-picker v-model:value="clientOptions.hotProgressFillColor" />
               </div>
             </div>
           </div>
@@ -105,12 +90,14 @@
           />
         </div>
 
-        <DanmuFactorySetting
-          v-if="danmuPreset.id"
-          v-model="danmuPreset.config"
-          :simpled-mode="simpledMode"
-          @change="handleDanmuChange"
-        ></DanmuFactorySetting>
+        <div class="home-danmu-setting">
+          <DanmuFactorySetting
+            v-if="danmuPreset.id"
+            v-model="danmuPreset.config"
+            :simpled-mode="simpledMode"
+            @change="handleDanmuChange"
+          ></DanmuFactorySetting>
+        </div>
         <div
           class="footer flex"
           style="text-align: right; gap: 10px; justify-content: flex-end; align-items: center"
@@ -123,10 +110,12 @@
         </div>
       </n-tab-pane>
       <n-tab-pane name="ffmpeg-setting" tab="ffmpeg设置" display-directive="show">
-        <ffmpegSetting
-          v-model="clientOptions.ffmpegPresetId"
-          @change="handleFfmpegSettingChange"
-        ></ffmpegSetting>
+        <div class="home-ffmpeg-setting">
+          <ffmpegSetting
+            v-model="clientOptions.ffmpegPresetId"
+            @change="handleFfmpegSettingChange"
+          ></ffmpegSetting>
+        </div>
       </n-tab-pane>
     </n-tabs>
 
@@ -159,7 +148,6 @@
         fillColor: clientOptions.hotProgressFillColor,
       }"
     ></PreviewModal>
-    <sendWebhookModal v-model:visible="webhookVisible" :files="previewFiles"></sendWebhookModal>
   </div>
 </template>
 
@@ -171,9 +159,9 @@ import DanmuFactorySetting from "@renderer/components/DanmuFactorySetting.vue";
 import BiliSetting from "@renderer/components/BiliSetting.vue";
 import ffmpegSetting from "./components/ffmpegSetting.vue";
 import PreviewModal from "./components/previewModal.vue";
-import sendWebhookModal from "./components/sendWebhookModal.vue";
+import { shouldWarnDanmuResolution } from "./danmuResolution";
 import { useConfirm, useBili } from "@renderer/hooks";
-import { useDanmuPreset, useUserInfoStore, useAppConfig, useQueueStore } from "@renderer/stores";
+import { useDanmuPreset, useUserInfoStore, useAppConfig } from "@renderer/stores";
 import { danmuPresetApi, taskApi, commonApi } from "@renderer/apis";
 import hotkeys from "hotkeys-js";
 import { deepRaw, uuid } from "@renderer/utils";
@@ -181,6 +169,7 @@ import { cloneDeep } from "lodash-es";
 import { showSaveDialog } from "@renderer/utils/fileSystem";
 import ButtonGroup from "@renderer/components/ButtonGroup.vue";
 import { usePresetFile } from "@renderer/hooks/danmuPreset";
+import { useDrive } from "@renderer/hooks/drive";
 
 import type { File, FfmpegOptions, DanmuConfig, FfmpegPreset } from "@biliLive-tools/types";
 
@@ -202,11 +191,12 @@ onUnmounted(() => {
 
 const notice = useNotification();
 const confirm = useConfirm();
+const activeTab = ref("common-setting");
+const { homeDrive } = useDrive();
 const { danmuPresetsOptions, danmuPresetId, danmuPreset } = storeToRefs(useDanmuPreset());
 const { getDanmuPresets } = useDanmuPreset();
 const { userInfo } = storeToRefs(useUserInfoStore());
 const { appConfig } = storeToRefs(useAppConfig());
-const quenuStore = useQueueStore();
 
 const { handlePresetOptions, presetOptions } = useBili();
 const isWeb = computed(() => window.isWeb);
@@ -267,12 +257,7 @@ const preHandle = async (files: File[], clientOptions: ClientOptions, danmuConfi
     const videoStream = videoMeta?.streams?.find((stream) => stream.codec_type === "video");
     const { width, height } = videoStream || {};
 
-    if (
-      width &&
-      !danmuConfig.resolutionResponsive &&
-      danmuConfig.resolution[0] !== width &&
-      danmuConfig.resolution[1] !== height
-    ) {
+    if (shouldWarnDanmuResolution(danmuConfig, width, height)) {
       const [status] = await confirm.warning({
         content: `目标视频分辨率为${width}*${height}，与设置的弹幕分辨率不一致，是否继续？`,
         showCheckbox: true,
@@ -294,16 +279,6 @@ const handleConvert = async () => {
 
   const data = await preHandle(files, rawClientOptions, danmuPreset.value.config);
   if (!data) return;
-  if (clientOptions.autoUpload && !aid.value) {
-    // TODO:还没实现转载判断
-    if (presetOptions.value.config.copyright === 2 && !presetOptions.value.config.source) {
-      notice.error({
-        title: `稿件类型为转载时转载来源不能为空`,
-        duration: 1000,
-      });
-      return;
-    }
-  }
   // 视频验证
   // const outputPath = await window.api.showSaveDialog({
   //   defaultPath: `${data.inputVideoFile.name}-弹幕版.mp4`,
@@ -347,6 +322,28 @@ const handleConvert = async () => {
   );
   fileList.value = [];
 };
+
+const showTutorial = async (action: () => Promise<void>) => {
+  try {
+    const data = JSON.parse(localStorage.getItem("notShowAgain") || "{}");
+    if (!data["burnHelp"]) {
+      homeDrive((tab) => {
+        activeTab.value = tab;
+      });
+      data["burnHelp"] = true;
+      localStorage.setItem("notShowAgain", JSON.stringify(data));
+      return;
+    }
+  } catch (e) {
+    localStorage.removeItem("notShowAgain");
+    console.error("Failed to set notShowAgain in localStorage", e);
+  }
+
+  await action();
+};
+
+const handleStart = () => showTutorial(handleConvert);
+const handlePreview = () => showTutorial(preview);
 
 const biliUpCheck = async () => {
   const hasLogin = !!userInfo.value.uid;
@@ -430,43 +427,6 @@ const preview = async () => {
     previewFiles.value.danmu = data.inputDanmuFile.path;
   }
 };
-
-const webhookVisible = ref(false);
-const sendToWebhook = () => {
-  const videoFile = fileList.value.find(
-    (item) =>
-      item.ext === ".flv" || item.ext === ".mp4" || item.ext === ".m4s" || item.ext === ".ts",
-  );
-  const danmuFile = fileList.value.find((item) => item.ext === ".xml" || item.ext === ".ass");
-
-  if (!videoFile) {
-    notice.error({
-      title: "请选择一个flv、mp4、m4s、ts文件",
-      duration: 1000,
-    });
-    return;
-  }
-
-  previewFiles.value.video = videoFile.path;
-  previewFiles.value.danmu = danmuFile?.path || "";
-
-  webhookVisible.value = true;
-  return;
-};
-
-let eventSource: EventSource | null = null;
-async function getRunningTaskNum() {
-  if (eventSource && eventSource?.readyState !== 2) return;
-  eventSource = await commonApi.getRunningTaskNum();
-
-  eventSource.onmessage = function (event) {
-    const data = JSON.parse(event.data || "{}");
-    quenuStore.setRunningTaskNum(data.num);
-  };
-}
-onActivated(() => {
-  getRunningTaskNum();
-});
 
 // 弹幕预设相关
 const { exportPreset, importPreset } = usePresetFile();

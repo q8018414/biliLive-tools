@@ -1,6 +1,6 @@
 {
   "name": "@bililive-tools/huya-recorder",
-  "version": "1.11.2",
+  "version": "1.20.0",
   "description": "bililive-tools huya recorder implemention",
   "main": "./lib/index.js",
   "type": "module",
@@ -34,7 +34,11 @@
     "录制",
     "虎牙"
   ],
-  "repository": "https://github.com/renmu123/biliLive-tools/tree/master/packages/HuYaRecorder",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/renmu123/biliLive-tools",
+    "directory": "packages/HuYaRecorder"
+  },
   "author": "renmu123",
   "license": "LGPL",
   "dependencies": {

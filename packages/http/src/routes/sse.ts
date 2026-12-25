@@ -3,8 +3,11 @@ import Router from "@koa/router";
 import chokidar from "chokidar";
 import sse from "koa-sse-stream";
 import { handleListTask } from "@biliLive-tools/shared/task/task.js";
+import { musicDetect } from "@biliLive-tools/shared/musicDetector/index.js";
 
 import { config, container } from "../index.js";
+
+import type { MusicDetectionConfig as DetectionConfig } from "@biliLive-tools/types/musicDetection.js";
 
 const router = new Router({
   prefix: "/sse",
@@ -17,7 +20,7 @@ router.get(
   "/streamLogs",
   sse({
     maxClients: 5000,
-    pingInterval: 30000,
+    pingInterval: 60 * 60 * 1000,
   }),
   async (ctx) => {
     const logFilePath = config.logPath;
@@ -72,12 +75,45 @@ router.get(
     const id = ctx.query.id;
 
     const recorderManager = container.resolve("recorderManager");
-    recorderManager.manager.on("Message", ({ recorder, message }) => {
-      if (recorder.id === id) {
+    const recorder = typeof id === "string" ? recorderManager.manager.getRecorder(id) : null;
+
+    const sendError = (message: string) => {
+      // @ts-ignore
+      ctx.sse.send(JSON.stringify({ type: "error", message }));
+      // @ts-ignore
+      ctx.sse.sendEnd();
+    };
+
+    if (!recorder) {
+      sendError("录制器不存在");
+      return;
+    }
+    if (!recorder.subscribeComments) {
+      sendError("此录制器不支持弹幕订阅");
+      return;
+    }
+
+    let closed = false;
+    let unsubscribe: (() => void) | undefined;
+    const cleanup = () => {
+      closed = true;
+      unsubscribe?.();
+      unsubscribe = undefined;
+    };
+    ctx.res.once("close", cleanup);
+
+    try {
+      unsubscribe = await recorder.subscribeComments((message) => {
+        if (closed || ctx.res.destroyed) return;
         // @ts-ignore
         ctx.sse.send(JSON.stringify(message));
-      }
-    });
+      });
+      // 客户端可能在异步初始化弹幕连接时已断开。
+      if (closed) cleanup();
+    } catch (error) {
+      ctx.res.off("close", cleanup);
+      if (!closed) sendError(error instanceof Error ? error.message : String(error));
+    }
   },
 );
 
@@ -114,6 +150,80 @@ router.get(
       tasks.off("task-cancel", getRunningTask);
     });
     getRunningTask();
+  },
+);
+
+/**
+ * 波形分析进度流
+ */
+router.get(
+  "/analyzerWaveform",
+  sse({
+    maxClients: 100,
+    pingInterval: 30000,
+  }),
+  async (ctx) => {
+    const input = ctx.query.input as string;
+    const configStr = ctx.query.config as string;
+
+    if (!input) {
+      // @ts-ignore
+      ctx.sse.send(JSON.stringify({ type: "error", message: "input is required" }));
+      // @ts-ignore
+      ctx.sse.sendEnd();
+      return;
+    }
+
+    let config: Partial<DetectionConfig> = {};
+    if (configStr) {
+      try {
+        config = JSON.parse(configStr);
+      } catch (e) {
+        // @ts-ignore
+        ctx.sse.send(JSON.stringify({ type: "error", message: "Invalid config JSON" }));
+        // @ts-ignore
+        ctx.sse.sendEnd();
+        return;
+      }
+    }
+
+    // 立即发送初始消息，确保连接已建立
+    // @ts-ignore
+    ctx.sse.send(
+      JSON.stringify({ type: "progress", stage: "init", percentage: 0, message: "初始化..." }),
+    );
+
+    // 不使用 await，让 musicDetect 在后台运行
+    // console.log("开始波形分析，文件:", input);
+    musicDetect(input, config, (progressData) => {
+      // console.log("发送进度:", progressData);
+      // @ts-ignore
+      ctx.sse.send(JSON.stringify({ type: "progress", ...progressData }));
+    })
+      .then((segments) => {
+        // console.log("分析完成，发送结果");
+        // @ts-ignore
+        ctx.sse.send(JSON.stringify({ type: "complete", data: segments }));
+        // @ts-ignore
+        ctx.sse.sendEnd();
+      })
+      .catch((error) => {
+        // console.error("波形分析错误:", error);
+        // @ts-ignore
+        ctx.sse.send(
+          JSON.stringify({
+            type: "error",
+            message: error instanceof Error ? error.message : "分析失败",
+          }),
+        );
+        // @ts-ignore
+        ctx.sse.sendEnd();
+      });
+
+    // 监听客户端断开连接
+    ctx.req.on("close", () => {
+      console.log("Client closed connection - waveform analysis");
+    });
   },
 );
 

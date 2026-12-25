@@ -32,7 +32,7 @@ zip包并非传统意义上的绿色包，数据和可执行文件不会存放�
 
 ### Linux
 
-1. 下载 `.AppImage` 或 `.deb` 文件
+1. 下载 `.deb` 文件
 2. 运行安装
 
 ::: tip 提示
@@ -41,8 +41,13 @@ zip包并非传统意义上的绿色包，数据和可执行文件不会存放�
 
 ### MacOS
 
-::: warning 暂不提供
-不提供 MacOS 安装包，需要的用户可以自行编译。编译时需要替换用到的二进制文件。
+1. 下载文件
+2. 运行安装
+
+MacOs 版本如果要使用切片中的波形图，需要手动使用homebrew安装audiowaveform
+
+::: tip 提示
+由于开发者不在 MacOs 环境开发，测试覆盖不广，如果存在问题请提 issue。
 :::
 
 ## CLI
@@ -50,6 +55,8 @@ zip包并非传统意义上的绿色包，数据和可执行文件不会存放�
 查看 [CLI 文档](https://github.com/renmu123/biliLive-tools/tree/master/packages/CLI) 了解更多命令和选项。
 
 ## Docker
+
+如果你无法访问dockerhub，也可以使用 `ghcr.io/renmu123/bililive-tools-xxxx` 相关镜像
 
 ### 前后端分离
 
@@ -79,6 +86,8 @@ services:
       - BILILIVE_TOOLS_PASSKEY=your_passkey
       # 账户加密密钥
       - BILILIVE_TOOLS_BILIKEY=your_bilikey
+      # 文件管理器可删除的目录
+      - BILILIVE_TOOLS_DELETE_DIRS=/app/video
       # 中国时区
       - TZ=Asia/Shanghai
 ```
@@ -122,6 +131,8 @@ services:
       - BILILIVE_TOOLS_PASSKEY=your_passkey
       # 账户加密密钥
       - BILILIVE_TOOLS_BILIKEY=your_bilikey
+      # 文件管理器可删除的目录
+      - BILILIVE_TOOLS_DELETE_DIRS=/app/video
       # 中国时区
       - TZ=Asia/Shanghai
 ```
@@ -146,15 +157,43 @@ docker-compose up -d
 
 #### 环境变量
 
-| 变量名                   | 说明                              | 必填 |
-| ------------------------ | --------------------------------- | ---- |
-| `BILILIVE_TOOLS_PASSKEY` | 登录密钥，用于Web界面登录         | 是   |
-| `BILILIVE_TOOLS_BILIKEY` | 账户加密密钥，用于加密B站账号信息 | 是   |
-| `TZ`                     | 时区设置                          | 否   |
+| 变量名                   | 说明                               | 必填 | 默认值 |
+| ------------------------ | ---------------------------------- | ---- | ------ |
+| `BILILIVE_TOOLS_PASSKEY` | 登录密钥，用于Web界面登录          | 是   | -      |
+| `BILILIVE_TOOLS_BILIKEY` | 账户加密密钥，用于加密B站账号信息  | 是   | -      |
+| `TZ`                     | 时区设置                           | 否   | -      |
+| `PUID`                   | 运行进程的用户ID，用于文件权限管理 | 否   | 0      |
+| `PGID`                   | 运行进程的组ID，用于文件权限管理   | 否   | 0      |
+| `UMASK`                  | 文件创建权限掩码                   | 否   | 022    |
 
 ::: tip 提示
 这些环境变量也可以在非docker生效，Windows下环境变量修改后可能需要重启电脑才能生效。
 :::
+
+::: warning 权限管理
+设置 `PUID` 和 `PGID` 可以确保容器创建的文件具有正确的所有者权限。建议设置为宿主机用户的 UID 和 GID（可通过 `id` 命令查看）。例如：
+
+```bash
+id $(whoami)
+# uid=1000(username) gid=1000(groupname)
+```
+
+然后在 docker-compose.yml 中设置：
+
+```yaml
+environment:
+  - PUID=1000
+  - PGID=1000
+```
+
+:::
+
+::: tip UMASK 说明
+`UMASK` 用于控制新创建文件的权限。常用值：
+
+- `0022`: 文件权限为 644 (rw-r--r--)，目录权限为 755 (rwxr-xr-x)
+- `0002`: 文件权限为 664 (rw-rw-r--)，目录权限为 775 (rwxrwxr-x)
+  :::
 
 #### 卷映射
 
@@ -277,7 +316,9 @@ docker-compose up -d
 
 ## 故障排除
 
-### 启用后接口返回`undefined`
+### 启动后接口返回`undefined`
+
+**检查系统防火墙**
 
 1. 检查系统用户名是否为中文
 2. 尝试使用压缩包

@@ -5,7 +5,15 @@ import json from "@rollup/plugin-json";
 
 export default [
   {
-    external: ["ntsuspend", "@napi-rs/canvas", "font-ls", "better-sqlite3"],
+    external: [
+      "ntsuspend",
+      "@napi-rs/canvas",
+      "font-ls",
+      "better-sqlite3",
+      "shazamio-core",
+      "onnxruntime-node",
+      "fsevents",
+    ],
     input: "src/index.ts",
     output: [
       {
@@ -16,6 +24,11 @@ export default [
       },
     ],
     // inlineDynamicImports: true,
-    plugins: [typescript(), nodeResolve({ browser: false }), commonjs(), json()],
+    plugins: [
+      typescript(),
+      nodeResolve({ browser: false, exportConditions: ["node"] }),
+      commonjs(),
+      json(),
+    ],
   },
 ];

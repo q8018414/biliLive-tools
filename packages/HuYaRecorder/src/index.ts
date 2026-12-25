@@ -10,16 +10,16 @@ import {
 } from "@bililive-tools/manager";
 
 import { getInfo, getStream } from "./stream.js";
-import { ensureFolderExist } from "./utils.js";
 import HuYaDanMu, { HuYaMessage } from "huya-danma-listener";
+import { normalizeDanma } from "./normalizeDanma.js";
 
 import type {
-  Comment,
-  GiveGift,
+  Message,
   Recorder,
   RecorderCreateOpts,
   RecorderProvider,
   RecordHandle,
+  VideoFileCreatedPayload,
 } from "@bililive-tools/manager";
 
 function createRecorder(opts: RecorderCreateOpts): Recorder {
@@ -32,6 +32,8 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
     ...mitt(),
     ...opts,
     cache: null as any,
+    appendTimeline: null as any,
+
     availableStreams: [],
     availableSources: [],
     qualityRetry: opts.qualityRetry ?? 0,
@@ -41,6 +43,30 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
 
     getChannelURL() {
       return `https://www.huya.com/${this.channelId}`;
+    },
+    async subscribeComments(listener: (message: Message) => void) {
+      const client = new HuYaDanMu(this.channelId);
+      const onMessage = (msg: HuYaMessage) => {
+        const message = normalizeDanma(msg);
+        if (message) listener(message);
+      };
+      client.on("message", onMessage);
+      client.on("error", (error: unknown) => {
+        this.emit("DebugLog", { type: "error", text: `弹幕连接失败: ${String(error)}` });
+      });
+      let subscribed = true;
+      const unsubscribe = () => {
+        if (!subscribed) return;
+        subscribed = false;
+        client.stop();
+      };
+      try {
+        await client.start();
+      } catch (error) {
+        unsubscribe();
+        throw error;
+      }
+      return unsubscribe;
     },
     checkLiveStatusAndRecord: utils.singleton(checkLiveStatusAndRecord),
 
@@ -62,6 +88,9 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
         quality: this.quality,
         streamPriorities: this.streamPriorities,
         sourcePriorities: this.sourcePriorities,
+        api: this.api as "auto" | "web" | "mp" | "wup", //"wup"
+        strictQuality: false,
+        formatPriorities: this.formatPriorities,
       });
       return res.currentStream;
     },
@@ -105,9 +134,12 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   try {
     const liveInfo = await getInfo(this.channelId);
     this.liveInfo = liveInfo;
-    this.state = "idle";
+    this.emit("stateChange", { state: "idle" });
   } catch (error) {
-    this.state = "check-error";
+    this.emit("stateChange", {
+      state: "check-error",
+      msg: `检查失败，` + (error instanceof Error ? error.message : String(error)),
+    });
     throw error;
   }
   const { living, owner, title, liveStartTime, recordStartTime } = this.liveInfo;
@@ -145,11 +177,14 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   } catch (err) {
     if (qualityRetryLeft > 0) await this.cache.set("qualityRetryLeft", qualityRetryLeft - 1);
 
-    this.state = "check-error";
+    this.emit("stateChange", {
+      state: "check-error",
+      msg: `检查失败，` + (err instanceof Error ? err.message : String(err)),
+    });
     throw err;
   }
 
-  this.state = "recording";
+  this.emit("stateChange", { state: "recording" });
   const { currentStream: stream, sources: availableSources, streams: availableStreams } = res;
   this.availableStreams = availableStreams.map((s) => s.desc);
   this.availableSources = availableSources.map((s) => s.name);
@@ -167,11 +202,11 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     const reason = args[0] instanceof Error ? args[0].message : String(args[0]);
     this.recordHandle?.stop(reason);
   };
-  let ua =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/73.0.3683.86 Safari/537.36";
-  if (res.api === "wup") {
-    ua = "HYSDK(Windows,30000002)_APP(pc_exe&7030003&official)_SDK(trans&2.29.0.5493)";
-  }
+  // let ua =
+  //   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/73.0.3683.86 Safari/537.36";
+  // if (res.api === "wup") {
+  //   ua = "HYSDK(Windows,30000002)_APP(pc_exe&7030003&official)_SDK(trans&2.29.0.5493)";
+  // }
 
   const downloader = createDownloader(
     this.recorderType,
@@ -187,13 +222,15 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
           startTime: opts.startTime,
           liveStartTime,
           recordStartTime,
+          extraMs: opts.extraMs,
         }),
       disableDanma: this.disableProvideCommentsWhenRecording,
       videoFormat: this.videoFormat ?? "auto",
       debugLevel: this.debugLevel ?? "none",
       headers: {
-        "User-Agent": ua,
+        "User-Agent": stream.ua,
       },
+      proxy: this.proxy,
     },
     onEnd,
     async () => {
@@ -202,22 +239,12 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     },
   );
 
-  const savePath = getSavePath({
-    owner,
+  const handleVideoCreated = async ({
+    filename,
     title,
-    startTime: Date.now(),
-    liveStartTime,
-    recordStartTime,
-  });
-
-  try {
-    ensureFolderExist(savePath);
-  } catch (err) {
-    this.state = "idle";
-    throw err;
-  }
-
-  const handleVideoCreated = async ({ filename, title, cover, rawFilename }) => {
+    cover,
+    rawFilename,
+  }: VideoFileCreatedPayload) => {
     this.emit("videoFileCreated", { filename, cover, rawFilename });
 
     if (title && this?.liveInfo) {
@@ -237,8 +264,8 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     });
   };
   downloader.on("videoFileCreated", handleVideoCreated);
-  downloader.on("videoFileCompleted", ({ filename }) => {
-    this.emit("videoFileCompleted", { filename });
+  downloader.on("videoFileCompleted", (data) => {
+    this.emit("videoFileCompleted", data);
   });
   downloader.on("DebugLog", (data) => {
     this.emit("DebugLog", data);
@@ -261,49 +288,19 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     client.on("message", (msg: HuYaMessage) => {
       const extraDataController = downloader.getExtraDataController();
       if (!extraDataController) return;
-
-      switch (msg.type) {
-        case "chat": {
-          const comment: Comment = {
-            type: "comment",
-            timestamp: Date.now(),
-            text: msg.content,
-            color: msg.color,
-            sender: {
-              uid: msg.from.rid,
-              name: msg.from.name,
-            },
-          };
-          this.emit("Message", comment);
-          extraDataController.addMessage(comment);
-          break;
-        }
-        case "gift": {
-          if (this.saveGiftDanma === false) return;
-
-          // console.log('gift', msg)
-          const gift: GiveGift = {
-            type: "give_gift",
-            timestamp: Date.now(),
-            name: msg.name,
-            count: msg.count,
-            // 保留一位小数
-            price: Number((msg.price / msg.count).toFixed(2)),
-            sender: {
-              uid: msg.from.rid,
-              name: msg.from.name,
-            },
-          };
-          this.emit("Message", gift);
-          extraDataController.addMessage(gift);
-          break;
-        }
-      }
+      const message = normalizeDanma(msg, this.saveGiftDanma !== false);
+      if (!message) return;
+      this.emit("Message", message);
+      extraDataController.addMessage(message);
     });
     client.on("error", (e: unknown) => {
       this.emit("DebugLog", { type: "common", text: String(e) });
     });
+    client.on("connect", () => {
+      this.appendTimeline({ text: `弹幕连接已建立` });
+    });
     client.on("retry", (e: { count: number; max: number }) => {
+      this.appendTimeline({ text: `弹幕连接断开，正在重试: ${e.count}/${e.max}` });
       this.emit("DebugLog", {
         type: "common",
         text: `${this?.liveInfo?.owner}:${this.channelId} huya danmu retry: ${e.count}/${e.max}`,
@@ -323,7 +320,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   const stop = utils.singleton<RecordHandle["stop"]>(async (reason?: string) => {
     if (!this.recordHandle) return;
 
-    this.state = "stopping-record";
+    this.emit("stateChange", { state: "stopping-record" });
 
     try {
       client?.stop();
@@ -339,7 +336,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     this.emit("RecordStop", { recordHandle: this.recordHandle, reason });
     this.recordHandle = undefined;
     this.liveInfo = undefined;
-    this.state = "idle";
+    this.emit("stateChange", { state: "idle" });
     this.cache.set("qualityRetryLeft", this.qualityRetry);
   });
 
@@ -350,7 +347,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     recorderType: downloader.type,
     url: stream.url,
     downloaderArgs,
-    savePath: savePath,
+    savePath: downloader.videoFilePath,
     stop,
     cut,
   };

@@ -71,8 +71,8 @@ export class TaskQueue {
    * @param autoRun 是否自动运行（true: 立即执行, false: 根据任务限制决定）
    */
   addTask(task: AbstractTask, autoRun = true): void {
-    task.emitter.on("task-end", ({ taskId }) => {
-      this.emitter.emit("task-end", { taskId });
+    task.emitter.on("task-end", ({ taskId, data }) => {
+      this.emitter.emit("task-end", { taskId, data });
     });
     task.emitter.on("task-error", ({ taskId, error }) => {
       this.emitter.emit("task-error", { taskId, error });
@@ -92,6 +92,26 @@ export class TaskQueue {
     task.emitter.on("task-cancel", ({ taskId, autoStart }) => {
       this.emitter.emit("task-cancel", { taskId, autoStart });
     });
+    // task.emitter.on("task-removed-queue", ({ taskId }) => {
+    //   this.emitter.emit("task-removed-queue", { taskId });
+    // });
+
+    const maxNum = this.appConfig.getAll()?.task?.maxNum ?? 300;
+    if (this.queue.length >= maxNum) {
+      // 分 P 先于稿件入队，清理时也要保护即将入队的父任务依赖的分 P。
+      const activeTaskIds = new Set(
+        [...this.queue, task]
+          .filter(({ status }) => ["pending", "running", "paused"].includes(status))
+          .map(({ taskId }) => taskId),
+      );
+      while (this.queue.length >= maxNum) {
+        const oldestCompletedTask = this.queue.find(
+          ({ status, pid }) => status === "completed" && (!pid || !activeTaskIds.has(pid)),
+        );
+        if (!oldestCompletedTask) break;
+        this.remove(oldestCompletedTask.taskId);
+      }
+    }
 
     this.queue.push(task);
 
@@ -169,17 +189,17 @@ export class TaskQueue {
   remove(taskId: string): void {
     const task = this.queryTask(taskId);
     if (!task) return;
+    task.emit("task-removed-queue", { taskId: task.taskId });
     const index = this.queue.indexOf(task);
     if (index !== -1) {
       this.queue.splice(index, 1);
     }
-    task.emit("task-removed-queue", { taskId: task.taskId });
   }
 
   /**
    * 暂停任务
    */
-  pasue(taskId: string): void {
+  pause(taskId: string): void {
     const task = this.queryTask(taskId);
     if (!task) return;
     task.pause();

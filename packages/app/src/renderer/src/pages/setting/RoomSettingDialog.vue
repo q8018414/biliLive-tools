@@ -1,7 +1,7 @@
 <template>
   <n-modal v-model:show="roomDetailVisible" :mask-closable="false">
     <n-card :bordered="false" size="small" role="dialog" aria-modal="true" style="width: 800px">
-      <n-form label-placement="left" :label-width="130">
+      <n-form label-placement="left" :label-width="labelWidth">
         <n-form-item v-if="props.type === 'add'" label="房间号">
           <n-input v-model:value="data.id" placeholder="请输入房间号" />
         </n-form-item>
@@ -50,7 +50,7 @@
   </n-modal>
   <n-modal v-model:show="copyVisible" :mask-closable="false">
     <n-card :bordered="false" size="small" role="dialog" aria-modal="true" style="width: 400px">
-      <n-form label-placement="left" label-width="auto">
+      <n-form label-placement="left" :label-width="copyLabelWidth">
         <n-form-item label="房间号">
           <n-input v-model:value="copyData.id" placeholder="请输入房间号" />
         </n-form-item>
@@ -77,7 +77,7 @@
 
 <script setup lang="ts">
 import CommonSetting from "./CommonWebhookSetting.vue";
-import { useConfirm } from "@renderer/hooks";
+import { useBreakpoints, useConfirm } from "@renderer/hooks";
 import { cloneDeep } from "lodash-es";
 
 import type { AppRoomConfig, SyncType } from "@biliLive-tools/types";
@@ -89,6 +89,7 @@ type Options = {
 
 const props = defineProps<{
   type: "edit" | "add";
+  rooms: Record<string, AppRoomConfig>;
   biliupPresetsOptions: Options;
   ffmpegOptions: Options;
   globalValue: {
@@ -114,6 +115,13 @@ const globalFieldsObj = defineModel<{
   type: Object,
   default: () => {},
 });
+const { isMobile } = useBreakpoints();
+const labelWidth = computed(() => {
+  return isMobile.value ? "90px" : "130px";
+});
+const copyLabelWidth = computed(() => {
+  return isMobile.value ? "90px" : "auto";
+});
 const confirm = useConfirm();
 
 const emits = defineEmits<{
@@ -122,29 +130,42 @@ const emits = defineEmits<{
 }>();
 const notice = useNotification();
 
-const saveRoomDetail = async () => {
-  if (!data.value.id) {
+const buildRoomConfig = () => {
+  const room = cloneDeep(data.value);
+  room.noGlobal = Object.entries(globalFieldsObj.value)
+    .filter(([, useGlobal]) => !useGlobal)
+    .map(([key]) => key);
+  return room;
+};
+
+const saveRoom = async (room: AppRoomConfig & { id?: string }, type: "edit" | "add") => {
+  const id = type === "add" ? room.id?.trim() : room.id;
+  if (!id) {
     notice.error({
       title: "请输入房间号",
       duration: 1000,
     });
     return;
   }
-  // 如果id不是数字，增加额外确认
-  if (props.type === "add" && !/^\d+$/.test(data.value.id)) {
+  if (type === "add" && Object.hasOwn(props.rooms, id)) {
+    notice.error({
+      title: `房间号 ${id} 已存在，请直接编辑`,
+      duration: 3000,
+    });
+    return;
+  }
+  if (type === "add" && !/^\d+$/.test(id)) {
     const [status] = await confirm.warning({
       content: "确认输入的房间号是否正确？非直播间链接，短号等",
     });
     if (!status) return;
   }
-  data.value.noGlobal = Object.entries(globalFieldsObj.value)
-    .filter(([, value]) => {
-      return !value;
-    })
-    .map(([key]) => key);
-  emits("save", data.value);
+  emits("save", { ...room, id });
   roomDetailVisible.value = false;
+  copyVisible.value = false;
 };
+
+const saveRoomDetail = () => saveRoom(buildRoomConfig(), props.type);
 
 const deleteRoom = async () => {
   const [status] = await confirm.warning({
@@ -159,31 +180,10 @@ const deleteRoom = async () => {
 const copyData = ref<AppRoomConfig & { id?: string }>({});
 const copyVisible = ref(false);
 const copyRoom = () => {
-  const cloneData = cloneDeep(data.value);
-  cloneData.id = "";
-  cloneData.remark = "";
-  copyData.value = cloneData;
+  copyData.value = { ...buildRoomConfig(), id: "", remark: "" };
   copyVisible.value = true;
 };
-const saveCopyRoom = async () => {
-  if (!copyData.value.id) {
-    notice.error({
-      title: "请输入房间号",
-      duration: 1000,
-    });
-    return;
-  }
-  if (!/^\d+$/.test(copyData.value.id)) {
-    const [status] = await confirm.warning({
-      content: "确认输入的房间号是否正确？非直播间链接，短号等",
-    });
-    if (!status) return;
-  }
-  console.log("copyData.value", copyData.value);
-  emits("save", copyData.value);
-  roomDetailVisible.value = false;
-  copyVisible.value = false;
-};
+const saveCopyRoom = () => saveRoom(copyData.value, "add");
 </script>
 
 <style scoped>

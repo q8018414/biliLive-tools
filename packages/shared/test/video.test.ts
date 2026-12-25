@@ -1,5 +1,5 @@
 import { expect, describe, it } from "vitest";
-import { genFfmpegParams, getHardwareAcceleration } from "../src/utils/index";
+import { genFfmpegParams } from "../src/utils/index";
 import { genMergeAssMp4Command, selectScaleMethod, ComplexFilter } from "../src/task/video";
 import type { FfmpegOptions, VideoCodec } from "@biliLive-tools/types";
 
@@ -238,6 +238,25 @@ describe.concurrent("通用ffmpeg参数生成", () => {
 });
 
 describe.concurrent("genMergeAssMp4Command", () => {
+  it("转义弹幕和字幕路径中的特殊字符，保留滤镜连接和字幕样式", async () => {
+    const command = await genMergeAssMp4Command(
+      {
+        videoFilePath: "video.mp4",
+        assFilePath: String.raw`C:\录播 [live]\it's;1.ass`,
+        subtitlePath: "/字幕/a,b[2].srt",
+        outputPath: "output.mp4",
+        hotProgressFilePath: undefined,
+      },
+      { encoder: "libx264", audioCodec: "copy", subtitleOptions: { fontSize: 24, marginV: 10 } },
+    );
+
+    const args = command._getArguments();
+    expect(args[args.indexOf("-filter_complex") + 1]).toBe(
+      String.raw`[0:v]subtitles=C\\:/录播 \[live\]/it\\\'s\;1.ass[0:video];` +
+        String.raw`[0:video]subtitles=/字幕/a\,b\[2\].srt:force_style='FontSize=24,MarginV=10'[1:video]`,
+    );
+  });
+
   it("高能进度条+弹幕", async () => {
     const files = {
       videoFilePath: "/path/to/video.mp4",
@@ -541,6 +560,75 @@ describe.concurrent("genMergeAssMp4Command", () => {
       "/path/to/output.mp4",
     ]);
   });
+  it("无弹幕+帧率", async () => {
+    const files = {
+      videoFilePath: "/path/to/video.mp4",
+      assFilePath: undefined,
+      outputPath: "/path/to/output.mp4",
+      hotProgressFilePath: undefined,
+    };
+
+    const ffmpegOptions: FfmpegOptions = {
+      encoder: "libx264",
+      audioCodec: "copy",
+      fps: 60,
+    };
+
+    const command = await genMergeAssMp4Command(files, ffmpegOptions);
+    const args = command._getArguments();
+    expect(args).toEqual([
+      "-i",
+      "/path/to/video.mp4",
+      "-y",
+      "-filter_complex",
+      "[0:v]fps=60[0:video]",
+      "-map",
+      "[0:video]",
+      "-map",
+      "0:a",
+      "-c:v",
+      "libx264",
+      "-c:a",
+      "copy",
+      "/path/to/output.mp4",
+    ]);
+  });
+  it("弹幕+时间戳+帧率", async () => {
+    const files = {
+      videoFilePath: "/path/to/video.mp4",
+      assFilePath: "/path/to/subtitle.ass",
+      outputPath: "/path/to/output.mp4",
+      hotProgressFilePath: undefined,
+    };
+
+    const ffmpegOptions: FfmpegOptions = {
+      encoder: "libx264",
+      audioCodec: "copy",
+      addTimestamp: true,
+      fps: 60,
+    };
+
+    const command = await genMergeAssMp4Command(files, ffmpegOptions, {
+      startTimestamp: 1633831810,
+    });
+    const args = command._getArguments();
+    expect(args).toEqual([
+      "-i",
+      "/path/to/video.mp4",
+      "-y",
+      "-filter_complex",
+      "[0:v]fps=60[0:video];[0:video]subtitles=/path/to/subtitle.ass[1:video];[1:video]drawtext=text='%{pts\\:localtime\\:1633831810\\:%Y-%m-%d %T}':fontcolor=white:fontsize=24:x=10:y=10[2:video]",
+      "-map",
+      "[2:video]",
+      "-map",
+      "0:a",
+      "-c:v",
+      "libx264",
+      "-c:a",
+      "copy",
+      "/path/to/output.mp4",
+    ]);
+  });
   it("无弹幕+缩放", async () => {
     const files = {
       videoFilePath: "/path/to/video.mp4",
@@ -605,6 +693,40 @@ describe.concurrent("genMergeAssMp4Command", () => {
       "[0:v]hflip[0:video];[0:video]subtitles=/path/to/subtitle.ass[1:video];[1:video]transpose=1[2:video]",
       "-map",
       "[2:video]",
+      "-map",
+      "0:a",
+      "-c:v",
+      "libx264",
+      "-c:a",
+      "copy",
+      "/path/to/output.mp4",
+    ]);
+  });
+  it("自定义视频滤镜包含$origin时保留帧率", async () => {
+    const files = {
+      videoFilePath: "/path/to/video.mp4",
+      assFilePath: "/path/to/subtitle.ass",
+      outputPath: "/path/to/output.mp4",
+      hotProgressFilePath: undefined,
+    };
+
+    const ffmpegOptions: FfmpegOptions = {
+      encoder: "libx264",
+      audioCodec: "copy",
+      fps: 60,
+      vf: "hflip;$origin;transpose=1",
+    };
+
+    const command = await genMergeAssMp4Command(files, ffmpegOptions);
+    const args = command._getArguments();
+    expect(args).toEqual([
+      "-i",
+      "/path/to/video.mp4",
+      "-y",
+      "-filter_complex",
+      "[0:v]hflip[0:video];[0:video]fps=60[1:video];[1:video]subtitles=/path/to/subtitle.ass[2:video];[2:video]transpose=1[3:video]",
+      "-map",
+      "[3:video]",
       "-map",
       "0:a",
       "-c:v",

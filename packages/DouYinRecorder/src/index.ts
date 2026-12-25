@@ -13,15 +13,15 @@ import type {
   RecorderCreateOpts,
   RecorderProvider,
   RecordHandle,
-  Comment,
-  GiveGift,
+  Message,
 } from "@bililive-tools/manager";
 
 import { getInfo, getStream } from "./stream.js";
-import { ensureFolderExist, singleton } from "./utils.js";
+import { singleton } from "./utils.js";
 import { resolveShortURL, parseUser } from "./douyin_api.js";
 
 import DouYinDanmaClient from "douyin-danma-listener";
+import { listenDanmaMessages } from "./danmaMessages.js";
 
 import type { APIType } from "./types.js";
 
@@ -39,11 +39,47 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
     availableSources: [],
     qualityRetry: opts.qualityRetry ?? 0,
     useServerTimestamp: opts.useServerTimestamp ?? true,
+    cookieMode: opts.cookieMode ?? "all",
     state: "idle",
     cache: null as any,
+    appendTimeline: null as any,
 
     getChannelURL() {
       return `https://live.douyin.com/${this.channelId}`;
+    },
+    async subscribeComments(listener: (message: Message) => void) {
+      const info = await getInfo(this.channelId, {
+        auth: this.cookieMode === "danma" ? undefined : this.auth,
+        api: this.api as APIType,
+        uid: this.uid,
+      });
+      if (!info.living || !info.liveId) throw new Error("直播间未开播，无法订阅弹幕");
+
+      const client = new DouYinDanmaClient(info.liveId, {
+        cookie: this.cookieMode === "stream" ? undefined : this.auth,
+      });
+      const messages = listenDanmaMessages(
+        client,
+        { useServerTimestamp: this.useServerTimestamp },
+        listener,
+      );
+      client.on("error", (error) => {
+        this.emit("DebugLog", { type: "error", text: `弹幕连接失败: ${String(error)}` });
+      });
+      let subscribed = true;
+      const unsubscribe = () => {
+        if (!subscribed) return;
+        subscribed = false;
+        messages.dispose();
+        client.close();
+      };
+      try {
+        await client.connect();
+      } catch (error) {
+        unsubscribe();
+        throw error;
+      }
+      return unsubscribe;
     },
     checkLiveStatusAndRecord: singleton(checkLiveStatusAndRecord),
 
@@ -54,7 +90,7 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
     async getLiveInfo() {
       const channelId = this.channelId;
       const info = await getInfo(channelId, {
-        auth: this.auth,
+        auth: this.cookieMode === "danma" ? undefined : this.auth,
         uid: this.uid,
       });
       return {
@@ -68,6 +104,12 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
         quality: this.quality,
         streamPriorities: this.streamPriorities,
         sourcePriorities: this.sourcePriorities,
+        strictQuality: false,
+        auth: this.cookieMode === "danma" ? undefined : this.auth,
+        formatPriorities: this.formatPriorities,
+        doubleScreen: this.doubleScreen,
+        api: this.api as APIType,
+        uid: this.uid,
       });
       return res.currentStream;
     },
@@ -95,6 +137,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   getSavePath,
   banLiveId,
   isManualStart,
+  streamRetryHint,
 }) {
   // 如果已经在录制中,只在需要检查标题关键词时才获取最新信息
   if (this.recordHandle != null) {
@@ -103,7 +146,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       isManualStart,
       (channelId) =>
         getInfo(channelId, {
-          auth: this.auth,
+          auth: this.cookieMode === "danma" ? undefined : this.auth,
           api: this.api as APIType,
           uid: this.uid,
         }),
@@ -117,16 +160,21 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   }
 
   // 获取直播间信息
+  let isLiveRadio = false;
   try {
     const liveInfo = await getInfo(this.channelId, {
-      auth: this.auth,
+      auth: this.cookieMode === "danma" ? undefined : this.auth,
       api: this.api as APIType,
       uid: this.uid,
     });
     this.liveInfo = liveInfo;
-    this.state = "idle";
+    isLiveRadio = liveInfo.isLiveRadio;
+    this.emit("stateChange", { state: "idle" });
   } catch (error) {
-    this.state = "check-error";
+    this.emit("stateChange", {
+      state: "check-error",
+      msg: `检查失败，` + (error instanceof Error ? error.message : String(error)),
+    });
     throw error;
   }
 
@@ -150,18 +198,21 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
 
   let res: Awaited<ReturnType<typeof getStream>>;
   try {
-    // TODO: 检查mobile接口处理双屏录播流
     res = await getStream({
       channelId: this.channelId,
       quality: this.quality,
       streamPriorities: this.streamPriorities,
       sourcePriorities: this.sourcePriorities,
       strictQuality: strictQuality,
-      auth: this.auth,
+      auth: this.cookieMode === "danma" ? undefined : this.auth,
       formatPriorities: this.formatPriorities,
       doubleScreen: this.doubleScreen,
       api: this.api as APIType,
       uid: this.uid,
+      isLiveRadio: isLiveRadio,
+      preferAlternativeStream:
+        streamRetryHint?.preferAlternativeStream === true &&
+        streamRetryHint.liveId === this.liveInfo.liveId,
     });
     this.liveInfo.owner = res.owner;
     this.liveInfo.title = res.title;
@@ -174,12 +225,15 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
   } catch (err) {
     if (qualityRetryLeft > 0) await this.cache.set("qualityRetryLeft", qualityRetryLeft - 1);
 
-    this.state = "check-error";
+    this.emit("stateChange", {
+      state: "check-error",
+      msg: `检查失败，` + (err instanceof Error ? err.message : String(err)),
+    });
     throw err;
   }
   const { owner, title, liveStartTime, recordStartTime } = this.liveInfo;
 
-  this.state = "recording";
+  this.emit("stateChange", { state: "recording" });
   const { currentStream: stream, sources: availableSources, streams: availableStreams } = res;
   this.availableStreams = availableStreams.map((s) => s.desc);
   this.availableSources = availableSources.map((s) => s.name);
@@ -212,38 +266,27 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
           startTime: opts.startTime,
           liveStartTime: liveStartTime,
           recordStartTime,
+          extraMs: opts.extraMs,
         }),
       disableDanma: this.disableProvideCommentsWhenRecording,
       videoFormat: this.videoFormat ?? "auto",
       debugLevel: this.debugLevel ?? "none",
       onlyAudio: stream.onlyAudio,
       headers: {
-        Cookie: this.auth,
+        Origin: "https://live.douyin.com",
+        Referer: "https://live.douyin.com/",
+        // Cookie: this.auth,
       },
+      proxy: this.proxy,
     },
     onEnd,
     async () => {
       const info = await getInfo(this.channelId, {
-        auth: this.auth,
+        auth: this.cookieMode === "danma" ? undefined : this.auth,
       });
       return info;
     },
   );
-
-  const savePath = getSavePath({
-    owner,
-    title,
-    startTime: Date.now(),
-    liveStartTime,
-    recordStartTime,
-  });
-
-  try {
-    ensureFolderExist(savePath);
-  } catch (err) {
-    this.state = "idle";
-    throw err;
-  }
 
   const handleVideoCreated = async ({ filename, title, cover, rawFilename }) => {
     this.emit("videoFileCreated", { filename, cover, rawFilename });
@@ -265,8 +308,8 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     });
   };
   downloader.on("videoFileCreated", handleVideoCreated);
-  downloader.on("videoFileCompleted", ({ filename }) => {
-    this.emit("videoFileCompleted", { filename });
+  downloader.on("videoFileCompleted", (data) => {
+    this.emit("videoFileCompleted", data);
   });
   downloader.on("DebugLog", (data) => {
     this.emit("DebugLog", data);
@@ -278,143 +321,51 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     this.emit("progress", progress);
   });
 
-  // 礼物消息缓存管理
-  const giftMessageCache = new Map<
-    string,
+  const client = new DouYinDanmaClient(this.liveInfo.liveId, {
+    cookie: this.cookieMode === "stream" ? undefined : this.auth,
+  });
+  const messages = listenDanmaMessages(
+    client,
     {
-      gift: GiveGift;
-      timer: NodeJS.Timeout;
-    }
-  >();
-
-  // 礼物延迟处理时间(毫秒),可根据实际情况调整
-  const GIFT_DELAY = 5000;
-
-  const client = new DouYinDanmaClient(this?.liveInfo?.liveId as string, {
-    cookie: this.auth,
-  });
-  client.on("chat", (msg) => {
-    const extraDataController = downloader.getExtraDataController();
-    if (!extraDataController) return;
-    const comment: Comment = {
-      type: "comment",
-      timestamp: this.useServerTimestamp ? Number(msg.eventTime) * 1000 : Date.now(),
-      text: msg.content,
-      color: "#ffffff",
-      sender: {
-        uid: msg.user.id,
-        name: msg.user.nickName,
-        // avatar: msg.user.AvatarThumb.urlListList[0],
-        // extra: {
-        //   level: msg.level,
-        // },
+      useServerTimestamp: this.useServerTimestamp,
+      saveGiftDanma: this.saveGiftDanma,
+      canReceive: () => Boolean(downloader.getExtraDataController()),
+      captureGiftDelivery: () => {
+        const controller = downloader.getExtraDataController();
+        return (message) => {
+          this.emit("Message", message);
+          controller?.addMessage(message);
+        };
       },
-    };
-    this.emit("Message", comment);
-    extraDataController.addMessage(comment);
-  });
-  client.on("privilegeScreenChat", (msg) => {
-    const extraDataController = downloader.getExtraDataController();
-    if (!extraDataController) return;
-    const comment: Comment = {
-      type: "comment",
-      // 抖音飘屏没有时间戳数据，默认使用当前时间
-      timestamp: Date.now(),
-      text: msg.content,
-      color: "#e0c39c",
-      sender: {
-        uid: msg.user.id,
-        name: msg.user.nickName,
-      },
-    };
-    this.emit("Message", comment);
-    extraDataController.addMessage(comment);
-  });
-  client.on("screenChat", (msg) => {
-    const extraDataController = downloader.getExtraDataController();
-    if (!extraDataController) return;
-    const comment: Comment = {
-      type: "comment",
-      timestamp: this.useServerTimestamp ? Number(msg.eventTime) / 1000000 : Date.now(),
-      text: msg.content,
-      color: "#d7f6fc",
-      sender: {
-        uid: msg.user.id,
-        name: msg.user.nickName,
-      },
-    };
-    this.emit("Message", comment);
-    extraDataController.addMessage(comment);
-  });
-  client.on("gift", (msg) => {
-    const extraDataController = downloader.getExtraDataController();
-    if (!extraDataController) return;
-    if (this.saveGiftDanma === false) return;
-
-    const serverTimestamp =
-      Number(msg.common.createTime) > 9999999999
-        ? Number(msg.common.createTime)
-        : Number(msg.common.createTime) * 1000;
-
-    const gift: GiveGift = {
-      type: "give_gift",
-      timestamp: this.useServerTimestamp ? serverTimestamp : Date.now(),
-      name: msg.gift.name,
-      price: msg.gift.diamondCount / 10 || 0,
-      count: Number(msg.totalCount ?? 1),
-      color: "#ffffff",
-      sender: {
-        uid: msg.user.id,
-        name: msg?.user?.nickName ?? "unknown",
-        // avatar: msg.ic,
-        // extra: {
-        //   level: msg.level,
-        // },
-      },
-    };
-
-    // 单独使用groupId并不可靠
-    const groupId = `${msg.groupId}_${msg.user.id}_${msg.giftId}`;
-
-    // 如果已存在相同 groupId 的礼物,清除旧的定时器
-    const existing = giftMessageCache.get(groupId);
-    if (existing) {
-      clearTimeout(existing.timer);
-    }
-
-    // 创建新的定时器
-    const timer = setTimeout(() => {
-      const cachedGift = giftMessageCache.get(groupId);
-      if (cachedGift) {
-        // 延迟时间到,添加最终的礼物消息
-        this.emit("Message", cachedGift.gift);
-        extraDataController.addMessage(cachedGift.gift);
-        giftMessageCache.delete(groupId);
-      }
-    }, GIFT_DELAY);
-
-    // 更新缓存
-    giftMessageCache.set(groupId, { gift, timer });
-  });
+    },
+    (message) => {
+      const extraDataController = downloader.getExtraDataController();
+      if (!extraDataController) return;
+      this.emit("Message", message);
+      extraDataController.addMessage(message);
+    },
+  );
   client.on("reconnect", (attempts: number) => {
+    this.appendTimeline({ text: `弹幕连接断开，正在重试: ${attempts}` });
     this.emit("DebugLog", {
       type: "common",
-      text: `douyin ${this.channelId}  danma has reconnect ${attempts}`,
+      text: `douyin ${this.channelId} danma has reconnect ${attempts}`,
     });
   });
   client.on("error", (err) => {
     this.emit("DebugLog", {
       type: "common",
-      text: `douyin ${this.channelId}  danma error: ${String(err)}`,
+      text: `douyin ${this.channelId} danma error: ${String(err)}`,
     });
   });
   client.on("init", (url) => {
     this.emit("DebugLog", {
       type: "common",
-      text: `douyin ${this.channelId}  danma init ${url}`,
+      text: `douyin ${this.channelId} danma init ${url}`,
     });
   });
   client.on("open", () => {
+    this.appendTimeline({ text: `弹幕连接已建立` });
     this.emit("DebugLog", {
       type: "common",
       text: `douyin ${this.channelId} danma open`,
@@ -454,21 +405,10 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
 
   const stop = singleton<RecordHandle["stop"]>(async (reason?: string) => {
     if (!this.recordHandle) return;
-    this.state = "stopping-record";
+    this.emit("stateChange", { state: "stopping-record" });
 
     try {
-      // 清理所有礼物缓存定时器
-      for (const [_groupId, cached] of giftMessageCache.entries()) {
-        clearTimeout(cached.timer);
-        // 立即添加剩余的礼物消息
-        const extraDataController = downloader.getExtraDataController();
-        if (extraDataController) {
-          this.emit("Message", cached.gift);
-          extraDataController.addMessage(cached.gift);
-        }
-      }
-      giftMessageCache.clear();
-
+      messages.dispose(true);
       client.close();
       await downloader.stop();
     } catch (err) {
@@ -482,7 +422,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     this.emit("RecordStop", { recordHandle: this.recordHandle, reason });
     this.recordHandle = undefined;
     this.liveInfo = undefined;
-    this.state = "idle";
+    this.emit("stateChange", { state: "idle" });
     this.cache.set("qualityRetryLeft", this.qualityRetry);
   });
 
@@ -493,7 +433,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
     recorderType: downloader.type,
     url: stream.url,
     downloaderArgs,
-    savePath: savePath,
+    savePath: downloader.videoFilePath,
     stop,
     cut,
   };

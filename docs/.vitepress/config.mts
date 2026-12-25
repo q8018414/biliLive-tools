@@ -1,7 +1,11 @@
 import { defineConfig } from "vitepress";
+import llmstxt from "vitepress-plugin-llms";
 
 // https://vitepress.dev/reference/site-config
 export default defineConfig({
+  vite: {
+    plugins: [llmstxt({ domain: "https://docs.irenmu.com" })],
+  },
   title: "biliLive-tools",
   description: "biliLive-tools,一站式直播录制与处理工具,xml弹幕处理,斗鱼,虎牙,B站,抖音,录播姬",
   lastUpdated: true,
@@ -46,7 +50,19 @@ export default defineConfig({
         {
           text: "功能",
           items: [
-            { text: "直播录制", link: "/features/live-record" },
+            {
+              text: "直播录制",
+              link: "/features/live-record",
+
+              items: [
+                { text: "B站", link: "/features/recorder/bilibili" },
+                { text: "斗鱼", link: "/features/recorder/douyu" },
+                { text: "虎牙", link: "/features/recorder/huya" },
+                { text: "抖音", link: "/features/recorder/douyin" },
+                { text: "小红书", link: "/features/recorder/xhs" },
+                { text: "TikTok", link: "/features/recorder/tiktok" },
+              ],
+            },
             { text: "Webhook", link: "/features/webhook" },
             { text: "FFmpeg配置", link: "/features/ffmpeg" },
             { text: "B站上传", link: "/features/bilibili-upload" },
@@ -55,6 +71,9 @@ export default defineConfig({
             { text: "文件同步", link: "/features/file-sync" },
             { text: "虚拟录制", link: "/features/virtual-record" },
             { text: "通知", link: "/features/notification" },
+            { text: "下载订阅", link: "/features/download" },
+            { text: "AI功能", link: "/features/ai" },
+            { text: "事件订阅", link: "/features/external-event" },
           ],
         },
         {
